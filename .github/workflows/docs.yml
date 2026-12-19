@@ -39,10 +39,11 @@ on:
 permissions:
   contents: read
 
-# Una sola publicacion a la vez; la que llega despues espera (no se cancela una a medias).
+# Por rama/tag, una ejecucion a la vez. Una COMPROBACION (push o PR) que se queda vieja porque llega
+# otro push se cancela: ya no sirve. Una PUBLICACION (tag o a mano) nunca se cancela a medias.
 concurrency:
   group: docs-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref_type != 'tag' && github.event_name != 'workflow_dispatch' }}
 
 jobs:
   build:

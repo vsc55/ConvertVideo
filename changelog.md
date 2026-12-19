@@ -2,6 +2,10 @@
 
 ## VERSION 4.7.7 - 07/11/2026
 ### UPDATE
+  - **Actions sin trabajo repetido.** En cada versión se lanzaban 5 ejecuciones y 2 hacían lo mismo que otras:
+    - **Lint** se lanzaba con cualquier push, **también con el del tag**, y revisaba otra vez el mismo commit ya revisado en `master`. Ahora solo se lanza con push a ramas y PR, y **solo si cambia PowerShell** (`*.ps1`, `*.psm1` o el propio workflow). Un push que solo toca documentación ya no arranca un Windows para nada.
+    - **Lint y Documentación** cancelan una comprobación que se queda vieja porque llega otro push a la misma rama. Una **publicación** (tag o a mano) nunca se cancela a medias.
+    - Resultado: subir a `master` y tagear pasa de 5 ejecuciones a 3 (Lint y Documentación en `master`; Documentación y Release en el tag).
   - **La documentación, también como web: <https://vsc55.github.io/ConvertVideo/>.** Material for MkDocs, como la de StorageWeb: en español, menú lateral por secciones, buscador, modo claro/oscuro, botón de copiar en el código, diagramas mermaid y la versión en el título. Publica el `README`, el manual con sus capturas, `docs/` y el changelog. El menú va ordenado así: Inicio, Manual de uso, Documentación técnica (Cómo funciona, Referencia, Trampas y casos) y Cambios.
     - **Sin tocar ningún documento:** se siguen escribiendo para GitHub y valen igual en la web.
       - `docs-web/preparar.py` los junta en `docs-web/_src/` (ignorada por git) con la misma estructura que el repo, así los enlaces relativos entre ellos siguen valiendo.

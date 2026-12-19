@@ -2,9 +2,28 @@ name: Lint
 
 # Comprueba la sintaxis de todos los .ps1/.psm1 en cada push y PR, para cazar errores
 # (typos, parentesis, etc.) antes de que lleguen a ejecutarse.
+#
+# Solo cuando cambia PowerShell (o este workflow), y solo en RAMAS y PR, no en tags: un tag apunta a un
+# commit que ya se comprobo al subirlo a su rama, y lanzarlo otra vez era hacer lo mismo dos veces
+# (pasaba en cada version: master + tag, mismo commit). Un push nuevo a la misma rama cancela la
+# comprobacion anterior, que ya no sirve.
 on:
   push:
+    branches: ["**"]
+    paths:
+      - "**.ps1"
+      - "**.psm1"
+      - ".github/workflows/lint.yml"
   pull_request:
+    paths:
+      - "**.ps1"
+      - "**.psm1"
+      - ".github/workflows/lint.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   syntax:
