@@ -233,6 +233,20 @@ function Test-CvSetupFileInUse {
     return $false
 }
 
+function Get-CvSetupMaintenanceColumns {
+    <#
+        Las columnas de la ventana de MANTENIMIENTO, como DATOS: la ventana las monta con
+        Add-CvGuiListColumns y pone cada celda en la columna de su Key (New-CvGuiListItem). 'Cuantos'
+        va a la derecha (son numeros) y 'Que se pierde' se estira con la ventana.
+    #>
+    $cols = @(
+        @{ Key = 'what';  Text = (Get-CvText -Key 'mant.col.que');     Width = 300 }
+        @{ Key = 'count'; Text = (Get-CvText -Key 'mant.col.cuantos'); Width = 70; Align = 'Right' }
+        @{ Key = 'loses'; Text = (Get-CvText -Key 'mant.col.pierde');  Width = 300 }
+    )
+    return ,$cols
+}
+
 function Get-CvSetupMaintenanceItems {
     <#
         TODO lo que se puede limpiar, en una sola lista y con su recuento: jobs, bloqueos y

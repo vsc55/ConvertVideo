@@ -1082,6 +1082,20 @@ function Save-CvConfigDefaultProfile {
     return (Set-CvConfigValue -Path $Path -Key 'defaultProfile' -Value $v)
 }
 
+function Get-CvProfileManagerColumns {
+    <#
+        Las columnas de la ventana de PERFILES, como DATOS: la ventana las monta con
+        Add-CvGuiListColumns y pone cada celda en la columna de su Key (New-CvGuiListItem). En 'Nombre'
+        cabe el '*' del predeterminado; 'Que hace' se estira con la ventana.
+    #>
+    $cols = @(
+        @{ Key = 'name'; Text = (Get-CvText -Key 'perfiles.col.nombre'); Width = 240 }
+        @{ Key = 'kind'; Text = (Get-CvText -Key 'perfiles.col.tipo');   Width = 90  }
+        @{ Key = 'does'; Text = (Get-CvText -Key 'perfiles.col.hace');   Width = 520 }
+    )
+    return ,$cols
+}
+
 function Get-CvProfileManagerRows {
     <#
         Todo lo que se ensena al gestionar perfiles: primero los PROPIOS (los editables) y detras los

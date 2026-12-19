@@ -959,7 +959,10 @@ if (-not $sta) {
             $lvp = @($f[0].Controls.Find('cvProfilesList', $true))
             if ($lvp.Count -eq 0 -or $lvp[0].Items.Count -eq 0) { $script:pwWaits++; return }
             $tpw.Stop()
-            $script:pwRows = (@($lvp[0].Items | ForEach-Object { "{0}|{1}={2}" -f $_.Text, $_.SubItems[1].Text, $_.SubItems[2].Text }) -join ',')
+            $pwCols = Get-CvProfileManagerColumns
+            $pwK = [int](Get-CvGuiCatalogIndex -Items $pwCols -Key 'kind')
+            $pwD = [int](Get-CvGuiCatalogIndex -Items $pwCols -Key 'does')
+            $script:pwRows = (@($lvp[0].Items | ForEach-Object { "{0}|{1}={2}" -f $_.Text, $_.SubItems[$pwK].Text, $_.SubItems[$pwD].Text }) -join ',')
             # Marcar uno DE SERIE: se puede duplicar, pero no editar ni borrar.
             $lvp[0].Items[$lvp[0].Items.Count - 1].Selected = $true
             $script:pwSerieDup  = [bool]$f[0].Controls.Find('cvProfilesDup', $true)[0].Enabled
@@ -1007,6 +1010,53 @@ if (-not $sta) {
     Assert-Eq   'Ventana perfiles: ni se borra'            $false $script:pwSerieDel
     Assert-Eq   'Ventana perfiles: un propio si se edita'  $true  $script:pwPropEdit
     Assert-Eq   'Ventana perfiles: y se borra'             $true  $script:pwPropDel
+}
+
+# MANTENIMIENTO en ventana (form\GuiMaintenanceWindow): cada dato de SetupCore en la columna de su
+# Key (Get-CvSetupMaintenanceColumns), no por posicion. Solo se abre, se lee y se cierra: 'Limpiar'
+# borra y pide confirmacion. Sobre el root temporal, nunca sobre las carpetas de verdad.
+Write-Host "`nGuiMaintenanceWindow - mantenimiento en ventana" -ForegroundColor Cyan
+if (-not $sta) {
+    Write-Skip 'Ventana de mantenimiento' 'el host no es STA (usa -Sta)'
+} elseif (-not (Initialize-CvGui)) {
+    Write-Skip 'Ventana de mantenimiento' 'sin entorno grafico'
+} else {
+    $script:mtErr   = ''
+    $script:mtRows  = ''
+    $script:mtWaits = 0
+    $mtItems = @(Get-CvSetupMaintenanceItems -Context $ctxProf)
+    $tmt = New-Object System.Windows.Forms.Timer
+    $tmt.Interval = 400
+    $tmt.Add_Tick({
+        try {
+            $f = @([System.Windows.Forms.Application]::OpenForms | Where-Object { @($_.Controls.Find('cvMaintList', $true)).Count -gt 0 })
+            if ($f.Count -eq 0 -or $f[0].Controls.Find('cvMaintList', $true)[0].Items.Count -eq 0) {
+                $script:mtWaits++
+                if ($script:mtWaits -gt 50) { $tmt.Stop(); $script:mtErr = 'no se abrio la ventana' }
+                return
+            }
+            $tmt.Stop()
+            $lvm = $f[0].Controls.Find('cvMaintList', $true)[0]
+            $mtCols = Get-CvSetupMaintenanceColumns
+            $mW = [int](Get-CvGuiCatalogIndex -Items $mtCols -Key 'what')
+            $mC = [int](Get-CvGuiCatalogIndex -Items $mtCols -Key 'count')
+            $mL = [int](Get-CvGuiCatalogIndex -Items $mtCols -Key 'loses')
+            $script:mtRows  = (@($lvm.Items | ForEach-Object { "{0}={1}" -f $_.SubItems[$mW].Text, $_.SubItems[$mC].Text }) -join '|')
+            $script:mtLoses = (@($lvm.Items | ForEach-Object { "$($_.SubItems[$mL].Text)" }) -join '|')
+            $script:mtAlign = "$($lvm.Columns[$mC].TextAlign)"
+            $f[0].Close()
+        } catch {
+            $tmt.Stop(); $script:mtErr = "$_"
+            foreach ($fm in @([System.Windows.Forms.Application]::OpenForms)) { $fm.Close() }
+        }
+    })
+    $tmt.Start()
+    [void](Show-CvMaintenanceWindow -Context $ctxProf)
+    $tmt.Stop()
+    Assert-Eq   'Ventana mantenimiento: sin excepciones' '' $script:mtErr
+    Assert-Eq   'Ventana mantenimiento: cada dato en su columna' ((@($mtItems | ForEach-Object { "{0}={1}" -f $_.Text, $_.Count })) -join '|') $script:mtRows
+    Assert-Eq   'Ventana mantenimiento: y lo que se pierde en la suya' ((@($mtItems | ForEach-Object { "$($_.Detail)" })) -join '|') $script:mtLoses
+    Assert-Eq   'Ventana mantenimiento: los numeros a la derecha' 'Right' $script:mtAlign
 }
 
 # ================================================================================================
@@ -1085,8 +1135,33 @@ if (-not $sta) {
         @{ Key = 'b'; Text = 'Dos'; Width = 80 }
     ))
     Assert-Eq   'Columnas: una por entrada'   2 $lst.Columns.Count
-    Assert-Eq   'Columnas: con su ancho'     80 $lst.Columns[1].Width
     Assert-Eq   'Columnas: se busca por clave' 1 (Get-CvGuiCatalogIndex -Items @(@{ Key = 'a' }, @{ Key = 'b' }) -Key 'b')
+    Assert-Eq   'Columnas: con su ancho'     80 $lst.Columns[[int](Get-CvGuiCatalogIndex -Items @(@{ Key = 'a' }, @{ Key = 'b' }) -Key 'b')].Width
+    # Una fila con cada celda en la columna de SU clave, y despues una celda escrita por clave.
+    $lcCols = @(@{ Key = 'a'; Text = 'Uno'; Width = 40 }, @{ Key = 'b'; Text = 'Dos'; Width = 80; Align = 'Right' })
+    $lc = New-Object System.Windows.Forms.ListView
+    $lc.View = 'Details'
+    [void](Add-CvGuiListColumns -List $lc -Columns $lcCols)
+    Assert-Eq   'Columnas: con su alineacion' 'Right' "$($lc.Columns[[int](Get-CvGuiCatalogIndex -Items $lcCols -Key 'b')].TextAlign)"
+    $lcIt = New-CvGuiListItem -Columns $lcCols -Cells @{ b = 'B' }
+    Assert-Eq   'Fila: cada celda en su clave' '|B' ("{0}|{1}" -f $lcIt.SubItems[0].Text, $lcIt.SubItems[1].Text)
+    Set-CvGuiListCell -Item $lcIt -Columns $lcCols -Key 'a' -Text 'A'
+    Assert-Eq   'Fila: celda escrita por clave' 'A|B' ("{0}|{1}" -f $lcIt.SubItems[0].Text, $lcIt.SubItems[1].Text)
+    $lcFallo = $false
+    try { Set-CvGuiListCell -Item $lcIt -Columns $lcCols -Key 'z' -Text 'Z' } catch { $lcFallo = $true }
+    Assert-True 'Fila: una clave sin columna lanza' $lcFallo
+    $lc.Dispose()
+    # Los catalogos de las ventanas de setup: con texto, ancho y sin claves repetidas.
+    foreach ($par in @(
+        @{ N = 'mantenimiento'; C = (Get-CvSetupMaintenanceColumns); T = 3 }
+        @{ N = 'perfiles';      C = (Get-CvProfileManagerColumns);   T = 3 }
+    )) {
+        $cc = @($par.C)
+        Assert-Eq   ("Columnas {0}: cuantas hay" -f $par.N) ([int]$par.T) $cc.Count
+        Assert-True ("Columnas {0}: todas con texto y ancho" -f $par.N) (@($cc | Where-Object { "$($_.Text)" -eq '' -or [int]$_.Width -le 0 }).Count -eq 0)
+        $kk = @($cc | ForEach-Object { "$($_.Key)" })
+        Assert-Eq   ("Columnas {0}: ninguna clave repetida" -f $par.N) $kk.Count @($kk | Sort-Object -Unique).Count
+    }
 
     foreach ($c in @($barra, $rej, $lst)) { $c.Dispose() }
 
@@ -1292,8 +1367,8 @@ if (-not $sta) {
     Assert-True 'Barra: al minimizar, la ventana se esconde' (-not $fB.Visible)
     Assert-True 'Barra: aparece el icono'                    $niB.Visible
 
-    # 'Abrir' (la primera del menu) la trae de vuelta, entera y sin icono.
-    $niB.ContextMenuStrip.Items[0].PerformClick()
+    # 'Abrir' (buscada por su nombre, no por ser la primera del menu) la trae de vuelta, entera y sin icono.
+    $niB.ContextMenuStrip.Items['cvTrayOpen'].PerformClick()
     [System.Windows.Forms.Application]::DoEvents()
     Assert-True 'Barra: se vuelve desde el menu'   $fB.Visible
     Assert-Eq   'Barra: y restaurada'              'Normal' "$($fB.WindowState)"
@@ -1305,7 +1380,7 @@ if (-not $sta) {
     $fB.WindowState = 'Minimized'
     [System.Windows.Forms.Application]::DoEvents()
     Assert-True 'Barra: maximizada tambien se esconde' (-not $fB.Visible)
-    $niB.ContextMenuStrip.Items[0].PerformClick()
+    $niB.ContextMenuStrip.Items['cvTrayOpen'].PerformClick()
     [System.Windows.Forms.Application]::DoEvents()
     Assert-Eq   'Barra: y vuelve MAXIMIZADA'  'Maximized' "$($fB.WindowState)"
     $fB.WindowState = 'Normal'

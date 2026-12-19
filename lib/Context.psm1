@@ -319,10 +319,17 @@ function New-CvContext {
         # $true (por defecto) = adelay; $false = metodo clasico (WAV). Config encode.syncAdelay. Lo
         # consume Invoke-AudioRun.
         SyncAdelay     = [bool]$cfg.encode.audio.syncAdelay
+        # La pista de audio recodificada empieza en el 0 del archivo (silencio delante si en el origen
+        # empezaba tarde). Config encode.audio.alignStart; lo consume Get-CvAudioAlignFilter (las dos rutas).
+        AudioAlignStart = [bool]$cfg.encode.audio.alignStart
         # BETA: activador del downmix 'dialogue' (voz reforzada). Doble llave: DownmixMode='dialogue'
         # fija el modo, pero solo refuerza la voz si BetaDownmix. Config test.betaDownmix; lo usa
         # Invoke-AudioRun junto con DownmixMode.
         BetaDownmix    = [bool]$cfg.test.betaDownmix
+        # BETA: copiar el video de un AVI con fotogramas B pasandolo por mkvmerge (exacto) en vez de
+        # evitar la copia o perder fotogramas con genpts. Config test.betaMkvmergeAvi; lo usan
+        # Resolve-CvVideoCopySource y el worker (Invoke-CvMkvmergeVideo).
+        BetaMkvmergeAvi = [bool]$cfg.test.betaMkvmergeAvi
         # RC: ejecucion en UNA sola pasada de ffmpeg (audio+video+mux fundidos). Config encode.onePass;
         # lo consumen Test-CvOnePassEligible/Invoke-CvOnePass (lib/OnePass.psm1) desde el worker. ACTIVADO
         # de serie, pero solo se aplica donde es elegible (encode+encode, adelay, loudnorm/peak, sin HDR):
@@ -351,6 +358,11 @@ function New-CvContext {
             $kr = [double]$cfg.encode.video.keepOriginalRatio
             if ($kr -gt 0) { $kr } else { [double]$def.encode.video.keepOriginalRatio }
         )
+        # Copiar el video desde una fuente sin pts (AVI): formatos a los que se le rellenan
+        # (-fflags +genpts) y codecs con los que, si llevan fotogramas B, eso pierde fotogramas.
+        # Config encode.video.copyGenPtsFormats / copyLossyCodecs; lo usa Resolve-CvVideoCopySource.
+        CopyGenPtsFormats = @(@($cfg.encode.video.copyGenPtsFormats) | ForEach-Object { "$_".Trim().ToLower() } | Where-Object { $_ -ne '' })
+        CopyLossyCodecs   = @(@($cfg.encode.video.copyLossyCodecs) | ForEach-Object { "$_".Trim().ToLower() } | Where-Object { $_ -ne '' })
         QualityCheck   = (Resolve-CvOneOf "$($cfg.encode.video.qualityCheck)" @(Get-CvQualityCheckModes | ForEach-Object { $_.Value }) 'off')
         # Umbral (seg) para detectar audio adelantado (acaba antes que el video); 0 = off. Lo usa
         # Invoke-AudioAsk para avisar/preguntar el retardo. Ver encode.audioSyncThreshold.
@@ -380,6 +392,8 @@ function New-CvContext {
         MkvPropEdit         = ''
         # mkvextract (misma version de mkvtoolnix): rescata subtitulos que ffmpeg no puede leer.
         MkvExtract          = ''
+        # mkvmerge (beta test.betaMkvmergeAvi): opcional de mkvtoolnix, misma carpeta. '' = no se sabe.
+        MkvMerge            = ''
         # Conservacion de adjuntos (por defecto ninguno). Permitir/excluir por categoria.
         Attachments         = [pscustomobject]@{
             Keep   = [bool]$cfg.postprocess.attachments.keep

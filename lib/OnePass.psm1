@@ -87,7 +87,7 @@ function Get-CvOnePassArgs {
         # sync ni downmix) se usa 'anull' para conservar la etiqueta [aN] que exige el filtergraph.
         $volF  = if ($null -ne $VolumeFilters) { "$($VolumeFilters[$ti])" } else { $spec.Loudnorm }
         $syncF = if ($tr.Sync -gt 0) { Get-CvAdelayFilter ([double]$tr.Sync) } else { '' }
-        $parts = Get-CvAudioFilterChain -SyncFilter $syncF -DownmixPan $tr.DownmixPan -VolumeFilter $volF
+        $parts = Get-CvAudioFilterChain -AlignFilter (Get-CvAudioAlignFilter $Context) -SyncFilter $syncF -DownmixPan $tr.DownmixPan -VolumeFilter $volF
         $chainStr = if (@($parts).Count -gt 0) { @($parts) -join ',' } else { 'anull' }
         $fc += ("[0:{0}]{1}[a{2}]" -f $tr.Index, $chainStr, $ti)
 

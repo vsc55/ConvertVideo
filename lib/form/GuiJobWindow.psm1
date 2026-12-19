@@ -20,7 +20,9 @@ function Show-CvJobWindow {
         hace la consola antes de preparar) y se parte del borrador automatico con ese perfil. Con
         -Draft/-Info (los que trae Get-CvJobAutoPlan) NO se pregunta ni se analiza nada -el recorrido
         de Show-CvPrepareWindow ya pregunto el perfil una vez para todo el lote-, y -Reasons son los
-        motivos por los que se para a preguntar, que se ensenan arriba.
+        motivos por los que se para a preguntar, que se ensenan arriba. -Notes son las notas de ese
+        mismo analisis (Get-CvJobAutoPlan.Notes: p. ej. 'el audio empieza 14,9 s tarde'), que se
+        cuentan abajo como las que saca el editor cuando analiza el solo.
 
         La ventana se abre ANTES de analizar y va diciendo por donde va (ver la cabecera del modulo).
 
@@ -36,7 +38,10 @@ function Show-CvJobWindow {
         # Se abre para CONFIRMAR UN RECORTE (Get-CvJobAutoPlan.CropAsk): se ensena antes, como la consola.
         [bool]$CropAsk = $false,
         # ...y el % de los puntos que lo ven (Get-CvJobAutoPlan.CropPct): unanime = el foco a Guardar.
-        [int]$CropPct = 0
+        [int]$CropPct = 0,
+        # Notas del analisis de Preparar (Get-CvJobAutoPlan.Notes). Sin pasarlas se perdian: el editor
+        # solo contaba las que media el mismo, y con -Draft no mide nada.
+        $Notes = @()
     )
     if (-not (Initialize-CvGui)) { return $false }
 
@@ -78,7 +83,8 @@ function Show-CvJobWindow {
         Leido    = $null      # el job ya leido de disco al analizar (no se lee dos veces)
         CropAuto = ''         # el recorte que puso la deteccion de bordes (no el tecleado)
         ResizeNote = ''       # se corrigio un escalado viejo que ampliaba (Test-CvJobResizeEnlarges)
-        SyncNotes = @()       # retardos de audio detectados (se aplican y se cuentan, como en consola)
+        AudioStarts = $null   # segundos que empieza cada pista de audio tras el video (Get-CvAudioStartOffsets)
+        SyncNotes = @($Notes | Where-Object { "$_" -ne '' })   # retardos de audio detectados (se aplican y se cuentan, como en consola); de Preparar o medidos aqui
         EditA    = $null      # la fila de audio que estan editando los campos de su barra
         EditS    = $null      # idem en subtitulos (ver los manejadores de los campos de texto)
         Loading  = $true      # arranca cargando: los manejadores no tocan nada hasta que se llene
@@ -278,7 +284,7 @@ function Show-CvJobWindow {
     [void](Add-CvGuiListColumns -List $lvA -Columns $colsA)
     # 'Pista' se queda con lo que sobre: es la que lleva el texto largo, y asi no queda un trozo de
     # cabecera sin columna (que el sistema pinta claro y no hay forma de oscurecer).
-    [void](Set-CvGuiListFillColumn -List $lvA -Index 0 -Min 240)
+    [void](Set-CvGuiListFillColumn -List $lvA -Index (Get-CvGuiCatalogIndex -Items $colsA -Key 'track') -Min 240)
     [void](Set-CvGuiDoubleBuffered -Control $lvA)
     $aGrid.Controls.Add($lvA, 0, 0)
 
@@ -324,7 +330,7 @@ function Show-CvJobWindow {
     $lvS.Name          = 'cvJobSubs'
     $colsS = Get-CvJobSubColumns
     [void](Add-CvGuiListColumns -List $lvS -Columns $colsS)
-    [void](Set-CvGuiListFillColumn -List $lvS -Index 0 -Min 240)
+    [void](Set-CvGuiListFillColumn -List $lvS -Index (Get-CvGuiCatalogIndex -Items $colsS -Key 'track') -Min 240)
     [void](Set-CvGuiDoubleBuffered -Control $lvS)
     $sGrid.Controls.Add($lvS, 0, 0)
 
@@ -388,6 +394,7 @@ function Show-CvJobWindow {
             ch    = "$($r.Channels)"
             codec = "$($r.Codec)"
             def   = $(if ($r.Default) { (Get-CvText -Key 'comun.si.corto') } else { '' })
+            start = $(if ($null -ne $r.Start) { (Format-CvNumber ([double]$r.Start)) } else { '?' })
             sync  = (Format-CvNumber $r.Sync)
         }
     }
@@ -1232,6 +1239,9 @@ function Show-CvJobWindow {
             $st.VidOpts  = @(Get-CvJobVideoOptions -Context $Context -Info $st.Info)
             & $say (Get-CvText -Key 'job.paso.audio')
             $audOpts     = @(Get-CvJobAudioOptions -Context $Context -Info $st.Info)
+            # Donde EMPIEZA cada pista (todas, cualquier idioma): la columna 'Empieza (s)'.
+            & $say (Get-CvText -Key 'job.paso.inicio')
+            $st.AudioStarts = Get-CvAudioStartOffsets -Context $Context -File $File -Info $st.Info
             # Este es el paso que puede tardar de verdad: sin el tag NUMBER_OF_FRAMES, contar los cues
             # demultiplexa el fichero entero por cada pista. Por eso se avisa de que puede tardar.
             & $say (Get-CvText -Key 'job.paso.subs')
@@ -1283,7 +1293,7 @@ function Show-CvJobWindow {
                 $st.AutoResize   = $bueno
                 $st.ResizeNote   = (Get-CvText -Key 'job.escalado.corregido' -Values @($viejo, $(if ($bueno -ne '') { $bueno } else { (Get-CvText -Key 'job.escalado.ninguno') })))
             }
-            $st.Audio = @(Get-CvJobAudioRows -Options $audOpts -Tracks $st.Draft.Audio)
+            $st.Audio = @(Get-CvJobAudioRows -Options $audOpts -Tracks $st.Draft.Audio -Starts $st.AudioStarts)
             $st.Subs  = @(Get-CvJobSubRows  -Options $subOpts -Selected $st.Draft.Subtitles)
 
             # El perfil del job puede NO estar en el catalogo: 'Auto' se guarda YA RESUELTO al mejor

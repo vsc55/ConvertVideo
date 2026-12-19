@@ -42,7 +42,24 @@ Reglas:
 - El prefijo describe el **tipo**, no el área (no se usan prefijos de tema tipo `conf-`/`audio-`; el tema va en el nombre: `explica-deteccion-bordes`).
 - Un solo prefijo por fichero (nada de `explica-conf-…`).
 - `README.md` (este índice) no lleva prefijo.
-- Al añadir un documento nuevo: elige el prefijo por su tipo y añádelo a la tabla del índice de arriba.
+- Al añadir un documento nuevo: elige el prefijo por su tipo y añádelo a la tabla del índice de arriba **y al menú de la web** (`nav` de [`docs-web/mkdocs.yml`](../docs-web/mkdocs.yml)). Si no está en el menú, la comprobación de la web falla (lo publicaría sin forma de llegar a él).
+
+## La web de la documentación
+
+Esta documentación, el [manual](../manual/README.md), el [README](../README.md) y el [changelog](../changelog.md) se publican también como web: **<https://vsc55.github.io/ConvertVideo/>** (Material for MkDocs, configurada en [`docs-web/`](../docs-web/mkdocs.yml)).
+
+- **Se escribe igual que siempre**, para GitHub: los enlaces relativos entre documentos, los apartados (`#…`, con los identificadores de GitHub) y los diagramas `mermaid` valen tal cual en la web. Los enlaces al código (`../lib/…`) se convierten en enlaces a GitHub al publicar, y los logos con `#gh-light-mode-only`/`#gh-dark-mode-only` en las variantes clara/oscura de la web (`docs-web/hooks.py`).
+- **Se comprueba** en cada push y PR que toque la documentación (workflow *Documentación*): compila en modo estricto, así que un enlace a una página que no existe, o un documento que no está en el menú, lo paran.
+- **Se publica** con cada tag de versión (`v4.7.7`…), con esa versión en el título, o a mano desde *Actions › Documentación › Run workflow*. En el repositorio están hechos, una sola vez, los dos requisitos: *Settings › Pages › Source = GitHub Actions*, y en *Settings › Environments › github-pages* la regla de tag `v*` (de serie ese entorno solo deja publicar desde `master`, y la de un tag se rechazaría).
+- **Verla en local** antes de subir (desde la raíz del repo):
+
+  ```text
+  pip install -r docs-web/requirements.txt
+  python docs-web/preparar.py
+  mkdocs serve -f docs-web/mkdocs.yml
+  ```
+
+  `preparar.py` junta lo publicado en `docs-web/_src/` (ignorada por git) con la misma estructura que el repo; después, `mkdocs serve` la sirve en `http://127.0.0.1:8000/`. Si cambias un documento, vuelve a lanzar `preparar.py`.
 
 ## Fuente única (no duplicar el detalle)
 

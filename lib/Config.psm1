@@ -422,6 +422,10 @@ function Get-CvConfigDefaults {
                 url          = 'https://mkvtoolnix.download/windows/releases/{version}/mkvtoolnix-64-bit-{version}.7z'
                 binPath      = 'mkvtoolnix'
                 files        = @('mkvpropedit.exe', 'mkvextract.exe')
+                # OPCIONALES: se extraen si vienen en el paquete, pero NO cuentan para darla por instalada
+                # (Test-CvToolInstalled): asi una instalacion de antes sigue valida y no se vuelve a
+                # descargar sola. mkvmerge.exe lo usa la beta test.betaMkvmergeAvi; para tenerlo, reinstalar.
+                optionalFiles = @('mkvmerge.exe')
                 dependsOn    = @('sevenzip')   # 7zr para extraer el .7z (LZMA)
                 platform     = 'x86_64'
                 versionExe   = 'mkvpropedit.exe'
@@ -483,6 +487,10 @@ function Get-CvConfigDefaults {
         #   en UNA sola pasada (encadenado con la normalizacion de volumen), sin WAV intermedio. $false =
         #   metodo clasico (genera un WAV silencio+pista y luego lo codifica). Ambos dan el mismo resultado
         #   audible; 'adelay' cuantiza a ms enteros (ver docs/ref-gotchas.md). Antes era la beta test.syncAdelay.
+        # alignStart: la pista de audio recodificada EMPIEZA en el 0 del archivo, con silencio delante si
+        #   en el origen empezaba mas tarde (filtro 'aresample=async=1:first_pts=0', primero de la cadena;
+        #   rellena tambien los huecos de mas de 0,1 s). $true (por defecto). Sin el, por etapas el audio
+        #   que empieza tarde salia ADELANTADO: el multiplexado pone cada temporal a 0 por su cuenta.
         # auto: ajustes del perfil 'Auto' (opcion A del menu y videoEncoder:"auto" en un perfil), que
         #   elige solo el mejor encoder soportado. FILTROS: gpuOnly ($false por defecto): si $true, Auto
         #   solo considera encoders por GPU (NVENC); si el equipo no tiene GPU compatible cae a CPU con
@@ -554,6 +562,23 @@ function Get-CvConfigDefaults {
                 # A partir de que proporcion se da por no compensado. 1.00 = solo si el recodificado
                 # es MAS grande que el original; 0.95 = si no ahorra ni un 5%.
                 keepOriginalRatio    = 1.00
+                # COPIAR el video tal cual desde una fuente sin 'pts' (el instante en que se MUESTRA cada
+                # fotograma): el AVI solo guarda el orden de decodificacion, y el MKV no admite un paquete
+                # sin pts ("Can't write packet with unknown timestamp": la copia fallaba entera). Con
+                # estos formatos (format_name de ffprobe) se le pide a ffmpeg que los rellene
+                # (-fflags +genpts) en las entradas de las que se copia. Exacto en Xvid/DivX (MPEG-4 ASP).
+                # OJO: LISTA, en config.json SUSTITUYE a esta.
+                copyGenPtsFormats = @(
+                    'avi'
+                )
+                # ...pero con estos codecs CON fotogramas B dentro de esos formatos, rellenarlos PIERDE
+                # fotogramas (medido: H.264 en AVI, 2 de 901, el 3o y el ultimo). Ahi no se copia si
+                # se puede evitar: 'si engorda, quedarse con el original' se queda con lo recodificado,
+                # y un perfil que copia el video lo hace con un [AVISO]. OJO: LISTA (sustituye).
+                copyLossyCodecs = @(
+                    'h264'
+                    'hevc'
+                )
                 # Perfil Auto: filtros (gpuOnly/maxCodec) + control de tasa (crf/crfAv1/qmin/qmax/level).
                 auto = [ordered]@{
                     gpuOnly  = $false
@@ -636,6 +661,7 @@ function Get-CvConfigDefaults {
                     surround = $dmc.Surround
                 }
                 syncAdelay    = $true
+                alignStart    = $true
                 multiAudio    = $true
                 keepTitle     = $false
                 syncThreshold = 2.0
@@ -857,10 +883,17 @@ function Get-CvConfigDefaults {
         #   sea beta hay doble llave: encode.downmixMode='dialogue' fija el modo, pero SOLO refuerza la
         #   voz si betaDownmix=$true. Con $false (por defecto), aunque downmixMode sea 'dialogue' se usa
         #   el downmix estandar de ffmpeg. Al promocionar la mezcla se retira este flag.
+        #   betaMkvmergeAvi (BETA): COPIAR el video de un AVI con fotogramas B (H.264/HEVC, ver
+        #   encode.video.copyLossyCodecs) pasandolo antes por mkvmerge, que SI reconstruye bien el
+        #   instante de cada fotograma (exacto, medido con framemd5), en vez de evitar la copia (con
+        #   'quedarse el original') o copiar con -fflags +genpts perdiendo 1-2 fotogramas (perfil que
+        #   copia). Necesita mkvmerge.exe (opcional de mkvtoolnix: reinstalarlo desde setup). Sin el
+        #   exe, se avisa y se hace como sin la beta.
         test      = [ordered]@{
             enabled        = $false
             minutes        = 5
             betaDownmix    = $false
+            betaMkvmergeAvi = $false
         }
         console   = [ordered]@{
             background       = 'DarkBlue'
@@ -1178,6 +1211,8 @@ function Get-CvConfigHelp {
         'encode/video/anamorphic' = (Get-CvText -Key 'cfg.help.encode.video.anamorphic')
         'encode/video/keepOriginalIfBigger' = (Get-CvText -Key 'cfg.help.encode.video.keepOriginalIfBigger')
         'encode/video/keepOriginalRatio' = (Get-CvText -Key 'cfg.help.encode.video.keepOriginalRatio')
+        'encode/video/copyGenPtsFormats' = ((Get-CvConfigAdvancedMark) + (Get-CvText -Key 'cfg.help.encode.video.copyGenPtsFormats'))
+        'encode/video/copyLossyCodecs' = ((Get-CvConfigAdvancedMark) + (Get-CvText -Key 'cfg.help.encode.video.copyLossyCodecs'))
         'encode/video/qualityCheck' = (Get-CvText -Key 'cfg.help.encode.video.qualityCheck')
         'encode/video/auto' = (Get-CvText -Key 'cfg.help.encode.video.auto')
         'encode/video/auto/gpuOnly' = (Get-CvText -Key 'cfg.help.encode.video.auto.gpuOnly')
@@ -1207,6 +1242,7 @@ function Get-CvConfigHelp {
         'encode/audio/downmixCoeffs/front' = (Get-CvText -Key 'cfg.help.encode.audio.downmixCoeffs.front')
         'encode/audio/downmixCoeffs/surround' = (Get-CvText -Key 'cfg.help.encode.audio.downmixCoeffs.surround')
         'encode/audio/syncAdelay' = (Get-CvText -Key 'cfg.help.encode.audio.syncAdelay')
+        'encode/audio/alignStart' = ((Get-CvConfigAdvancedMark) + (Get-CvText -Key 'cfg.help.encode.audio.alignStart'))
         'encode/audio/multiAudio' = (Get-CvText -Key 'cfg.help.encode.audio.multiAudio')
         'encode/audio/keepTitle' = (Get-CvText -Key 'cfg.help.encode.audio.keepTitle')
         'encode/audio/syncThreshold' = (Get-CvText -Key 'cfg.help.encode.audio.syncThreshold')
@@ -1321,6 +1357,7 @@ function Get-CvConfigHelp {
         'test/enabled' = (Get-CvText -Key 'cfg.help.test.enabled')
         'test/minutes' = (Get-CvText -Key 'cfg.help.test.minutes')
         'test/betaDownmix' = (Get-CvText -Key 'cfg.help.test.betaDownmix')
+        'test/betaMkvmergeAvi' = (Get-CvText -Key 'cfg.help.test.betaMkvmergeAvi')
 
         'console' = (Get-CvText -Key 'cfg.help.console')
         'console/background' = (Get-CvText -Key 'cfg.help.console.background')
@@ -1797,6 +1834,7 @@ function Repair-CvConfigArrays($cfg) {
         foreach ($p in $cfg.downloads.PSObject.Properties) {
             $app = $p.Value
             if ($null -ne $app.files)       { $app.files       = @($app.files) }
+            if ($app.PSObject.Properties['optionalFiles'] -and $null -ne $app.optionalFiles) { $app.optionalFiles = @($app.optionalFiles) }
             if ($null -ne $app.versionArgs) { $app.versionArgs = @($app.versionArgs) }
             if ($null -ne $app.dependsOn)   { $app.dependsOn   = @($app.dependsOn) }
         }
@@ -1804,6 +1842,11 @@ function Repair-CvConfigArrays($cfg) {
     if ($cfg.PSObject.Properties['profiles'] -and $null -ne $cfg.profiles) { $cfg.profiles = @($cfg.profiles) }
     if ($cfg.encode -and $null -ne $cfg.encode.extensions) { $cfg.encode.extensions = @($cfg.encode.extensions) }
     if ($cfg.encode -and $cfg.encode.subtitles -and $null -ne $cfg.encode.subtitles.toSrt) { $cfg.encode.subtitles.toSrt = @($cfg.encode.subtitles.toSrt) }
+    if ($cfg.encode -and $cfg.encode.video) {
+        foreach ($k in @('copyGenPtsFormats', 'copyLossyCodecs')) {
+            if ($cfg.encode.video.PSObject.Properties[$k] -and $null -ne $cfg.encode.video.$k) { $cfg.encode.video.$k = @($cfg.encode.video.$k) }
+        }
+    }
 }
 function Read-CvConfigFile {
     param([Parameter(Mandatory)][string]$Path)

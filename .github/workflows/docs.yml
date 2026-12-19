@@ -1,0 +1,116 @@
+name: Documentación
+
+# Web de la documentacion (Material for MkDocs, configurada en docs-web/) publicada en GitHub Pages:
+# https://vsc55.github.io/ConvertVideo/
+#
+# - En cada push y PR que toque la documentacion: se COMPRUEBA que compila en modo estricto (un enlace a
+#   una pagina que no existe para la compilacion), sin publicar nada.
+# - Al publicar un tag de version (v4.7.7...) se publica, con esa version en el titulo. Igual que la
+#   release: la web cuenta lo que hay en la version publicada, no lo que va por master.
+# - Tambien se puede publicar a mano: Actions > Documentación > Run workflow.
+#
+# Requisitos (una sola vez, ya hechos en vsc55/ConvertVideo):
+#   - Settings > Pages > Build and deployment > Source = "GitHub Actions".
+#   - Settings > Environments > github-pages > Deployment branches and tags: ademas de master, la regla
+#     de TAG "v*". De serie el entorno solo deja publicar desde la rama principal, y la publicacion de
+#     un tag se rechazaria.
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+    paths:
+      - "docs/**"
+      - "manual/**"
+      - "docs-web/**"
+      - "README.md"
+      - "changelog.md"
+      - "icon.ico"
+      - ".github/workflows/docs.yml"
+  pull_request:
+    paths:
+      - "docs/**"
+      - "manual/**"
+      - "docs-web/**"
+      - "README.md"
+      - "changelog.md"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Una sola publicacion a la vez; la que llega despues espera (no se cancela una a medias).
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Construir la web
+    runs-on: ubuntu-latest
+    outputs:
+      publicar: ${{ steps.version.outputs.publicar }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: docs-web/requirements.txt
+
+      - name: Instalar MkDocs
+        run: python -m pip install -r docs-web/requirements.txt
+
+      - name: Version del titulo
+        id: version
+        run: |
+          # Con un tag, la del tag (v4.7.7 -> 4.7.7); si no, la del codigo (Get-CvVersion, fuente unica).
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="$(grep -A2 '^function Get-CvVersion' lib/Context.psm1 | grep -oE "'[0-9][^']*'" | tr -d "'")"
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          # Se publica con un tag o a mano; en los push y PR solo se comprueba.
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            echo "publicar=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "publicar=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Construir (modo estricto)
+        env:
+          NO_MKDOCS_2_WARNING: "1"
+        run: |
+          python docs-web/preparar.py
+          if [ -n "${VERSION}" ]; then
+            sed -i "s/^site_name: ConvertVideo$/site_name: ConvertVideo ${VERSION}/" docs-web/mkdocs.yml
+          fi
+          mkdocs build --strict -f docs-web/mkdocs.yml --site-dir "${GITHUB_WORKSPACE}/site"
+
+      # Un nombre por intento: al relanzar solo este trabajo, el artefacto del intento anterior sigue en
+      # la ejecucion y, con el mismo nombre, deploy-pages se niega ('Multiple artifacts named ...').
+      - name: Subir la web
+        if: steps.version.outputs.publicar == '1'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+          name: github-pages-${{ github.run_attempt }}
+
+  deploy:
+    name: Publicar en GitHub Pages
+    needs: build
+    if: needs.build.outputs.publicar == '1'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}

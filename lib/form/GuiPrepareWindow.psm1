@@ -90,22 +90,19 @@ function Show-CvPrepareWindow {
     $lv.GridLines     = $true
     $lv.Font          = (New-CvGuiFont 9)
     $lv.Name          = 'cvPrepList'
-    [void]$lv.Columns.Add((Get-CvText -Key 'prep.col.archivo'), 360)
-    [void]$lv.Columns.Add((Get-CvText -Key 'prep.col.estado'), 130)
-    # Bordes: en que archivos ha entrado el recorte y con que tamano quedan, sin tener que abrir nada.
-    [void]$lv.Columns.Add((Get-CvText -Key 'prep.col.bordes'), 150)
-    [void]$lv.Columns.Add((Get-CvText -Key 'prep.col.detalle'), 300)
+    # Las columnas, del catalogo (Get-CvPrepareColumns); cada celda se escribe por su Key.
+    $colsP = Get-CvPrepareColumns
+    [void](Add-CvGuiListColumns -List $lv -Columns $colsP)
     # 'Detalle' se queda con lo que SOBRE (y crece con la ventana). Con los cuatro anchos fijos
     # (940 px) no cabian en la lista de una ventana de 900 y salia la barra horizontal de entrada,
     # sin nada largo que ver. Como las demas listas: Set-CvGuiListFillColumn.
-    [void](Set-CvGuiListFillColumn -List $lv -Index 3 -Min 160)
+    [void](Set-CvGuiListFillColumn -List $lv -Index (Get-CvGuiCatalogIndex -Items $colsP -Key 'detail') -Min 160)
     [void](Set-CvGuiDoubleBuffered -Control $lv)
     foreach ($f in $items) {
-        $it = New-Object System.Windows.Forms.ListViewItem("$($f.Name)")
-        [void]$it.SubItems.Add((Get-CvText -Key 'prep.est.pendiente'))
-        [void]$it.SubItems.Add('')
-        [void]$it.SubItems.Add('')
-        [void]$lv.Items.Add($it)
+        [void]$lv.Items.Add((New-CvGuiListItem -Columns $colsP -Cells @{
+            file  = "$($f.Name)"
+            state = (Get-CvText -Key 'prep.est.pendiente')
+        }))
     }
     $grid.Controls.Add($lv, 0, 1)
 
@@ -160,10 +157,10 @@ function Show-CvPrepareWindow {
     $setRow = {
         param([int]$i, [string]$Estado, [string]$Detalle, [string]$Bordes = $null)
         if ($i -lt 0 -or $i -ge $lv.Items.Count) { return }
-        $lv.Items[$i].SubItems[1].Text = $Estado
+        Set-CvGuiListCell -Item $lv.Items[$i] -Columns $colsP -Key 'state' -Text $Estado
         # $null = no se toca (el estado cambia varias veces por archivo y los bordes solo una).
-        if ($null -ne $Bordes) { $lv.Items[$i].SubItems[2].Text = $Bordes }
-        $lv.Items[$i].SubItems[3].Text = $Detalle
+        if ($null -ne $Bordes) { Set-CvGuiListCell -Item $lv.Items[$i] -Columns $colsP -Key 'borders' -Text $Bordes }
+        Set-CvGuiListCell -Item $lv.Items[$i] -Columns $colsP -Key 'detail' -Text $Detalle
         $lv.Items[$i].EnsureVisible()
     }
     # Que poner en la columna de bordes de un archivo ya analizado (texto puro: Format-CvJobBorderCell).
@@ -286,7 +283,7 @@ function Show-CvPrepareWindow {
         $plan = $r.Plan
         & $setRow $i (Get-CvText -Key 'prep.est.revisar') (@($plan.Reasons) -join ' | ')
         try {
-            $saved = Show-CvJobWindow -Context $Context -Name $f.Name -File $f.Path -Draft $plan.Draft -Info $r.Info -Reasons $plan.Reasons -CropAsk ([bool]$plan.CropAsk) -CropPct ([int]$plan.CropPct)
+            $saved = Show-CvJobWindow -Context $Context -Name $f.Name -File $f.Path -Draft $plan.Draft -Info $r.Info -Reasons $plan.Reasons -CropAsk ([bool]$plan.CropAsk) -CropPct ([int]$plan.CropPct) -Notes @($plan.Notes)
             if ($saved) {
                 $st.Done++
                 $st.Manual++

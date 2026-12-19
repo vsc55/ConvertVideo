@@ -15,11 +15,14 @@ tools/
 ├── mkvtoolnix/
 │   └── 100.0/x64/  mkvpropedit.exe    (limpieza de etiquetas del MKV final)
 │                   mkvextract.exe     (rescate de subtítulos que ffmpeg no lee, p. ej. WEBVTT)
+│                   mkvmerge.exe       (OPCIONAL: solo la beta test.betaMkvmergeAvi; ver abajo)
 └── sevenzip/
     └── 26.02/x64/7zr.exe              (extractor .7z; bootstrap de mkvtoolnix)
 ```
 
 Patrón: **`tools\<app>\<version>\<plataforma>\`**. Varias versiones conviven; cada job usa la suya.
+
+**Ficheros opcionales (`optionalFiles`).** Un descriptor de descarga puede listar, además de `files`, ficheros que se extraen **si vienen** en el paquete pero que **no cuentan** para dar la herramienta por instalada (`Test-CvToolInstalled` solo mira `files`). Es lo que tiene `mkvtoolnix` con `mkvmerge.exe`: lo usa la beta `test.betaMkvmergeAvi`. Si fuera obligatorio, todas las instalaciones anteriores (sin `mkvmerge.exe`) pasarían a "no instalada" y se volverían a descargar solas, con la beta encendida o no. Para tenerlo en una instalación de antes, **reinstala** MKVToolNix desde setup (*Herramientas*) o con `setup.ps1 -Task install -App mkvtoolnix -Version <v>`.
 
 - La carpeta la resuelve `Get-CvToolDir` (fuente única).
 - La plataforma es la del **binario** que declara el descriptor (`Get-CvAppPlatform`), no la del proceso.

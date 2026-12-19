@@ -871,9 +871,10 @@ Assert-Eq   'Video: una sola celda con controles dentro' 1 $scan.Count
 Assert-Eq   'Video: la del escaneo lleva tres campos' 3 (@($scan[0].Items | Where-Object { "$($_.Kind)" -eq 'text' }).Count)
 
 foreach ($par in @(
-    @{ N = 'audio'; C = (Get-CvJobAudioColumns); T = 6 }
+    @{ N = 'audio'; C = (Get-CvJobAudioColumns); T = 7 }
     @{ N = 'subs';  C = (Get-CvJobSubColumns);   T = 5 }
     @{ N = 'cola';  C = (Get-CvQueueColumns);    T = 9 }
+    @{ N = 'preparar'; C = (Get-CvPrepareColumns); T = 4 }
 )) {
     $cols = @($par.C)
     Assert-Eq   ("Columnas {0}: cuantas hay" -f $par.N)       ([int]$par.T) $cols.Count
@@ -887,6 +888,35 @@ $qCols = Get-CvQueueColumns
 $iPr   = Get-CvGuiCatalogIndex -Items $qCols -Key 'prog'
 Assert-Eq   'Cola: la columna de progreso se encuentra por su clave' 'Progreso' "$($qCols[$iPr].Text)"
 Assert-Eq   'Catalogo: una clave que no esta da -1' -1 (Get-CvGuiCatalogIndex -Items $qCols -Key 'noexiste')
+# Celdas POR CLAVE: cada texto cae en la columna de su Key, este donde este; lo que falta, ''; una
+# Key que el catalogo no tiene lanza (seria una celda que no se ve).
+$ccCols = @(@{ Key = 'a' }, @{ Key = 'b' }, @{ Key = 'c' })
+Assert-Eq   'Celdas: en el orden del catalogo'  'A||C' ((Get-CvGuiCatalogCells -Columns $ccCols -Cells @{ c = 'C'; a = 'A' }) -join '|')
+$ccFallo = $false
+try { [void](Get-CvGuiCatalogCells -Columns $ccCols -Cells @{ z = 'Z' }) } catch { $ccFallo = $true }
+Assert-True 'Celdas: una clave sin columna lanza' $ccFallo
+# La fila de la cola sale del catalogo: tantas celdas como columnas y cada dato en la suya.
+$qrCells = @(Format-CvQueueRow -Row ([pscustomobject]@{ Name = 'Serie_7x01'; SizeKb = 2048; State = 'queued'; StateText = 'En cola'; WorkerPid = 4321; HasJob = $false }))
+Assert-Eq   'Fila cola: una celda por columna'   $qCols.Count $qrCells.Count
+Assert-Eq   'Fila cola: el nombre en su columna' 'Serie_7x01' $qrCells[(Get-CvGuiCatalogIndex -Items $qCols -Key 'file')]
+Assert-Eq   'Fila cola: el worker en su columna' '#4321' $qrCells[(Get-CvGuiCatalogIndex -Items $qCols -Key 'worker')]
+Assert-Eq   'Fila cola: el estado en su columna' 'En cola' $qrCells[(Get-CvGuiCatalogIndex -Items $qCols -Key 'state')]
+# Anchos recordados POR CLAVE: se apuntan por Key y se recuperan en el orden del catalogo, aunque se
+# hayan apuntado en otro; una Key que ya no existe se ignora; la que se estira sola, no se toca.
+$cwSaved = ConvertTo-CvGuiColumnWidths -Columns $ccCols -Widths @(100, 200, 300)
+Assert-Eq   'Anchos: se apuntan por Key'          'a=100,b=200,c=300' ((@($cwSaved.Keys) | ForEach-Object { "$_=$($cwSaved[$_])" }) -join ',')
+$cwRes = Resolve-CvGuiColumnWidths -Columns @(@{ Key = 'c' }, @{ Key = 'a' }, @{ Key = 'n' }) -Saved $cwSaved
+Assert-Eq   'Anchos: cada uno a su columna'       '300|100|' (@($cwRes | ForEach-Object { "$_" }) -join '|')
+$cwJson = ConvertFrom-Json '{"a":150,"b":5,"viejo":90}'
+$cwR1 = Resolve-CvGuiColumnWidths -Columns @(@{ Key = 'a' }, @{ Key = 'b' }) -Saved $cwJson
+Assert-Eq   'Anchos: leidos del JSON, fuera de rango no' '150|' (@($cwR1 | ForEach-Object { "$_" }) -join '|')
+$cwR2 = Resolve-CvGuiColumnWidths -Columns @(@{ Key = 'a' }, @{ Key = 'b' }) -Saved $cwSaved -Skip @('a')
+Assert-Eq   'Anchos: la que se estira no se toca' '|200' (@($cwR2 | ForEach-Object { "$_" }) -join '|')
+# La lista de antes (por posicion): vale solo si tiene tantos anchos como columnas.
+$cwR3 = Resolve-CvGuiColumnWidths -Columns @(@{ Key = 'a' }, @{ Key = 'b' }) -Saved @(10, 2) -Min 5
+Assert-Eq   'Anchos: la lista de antes, si cuadra' '10|' (@($cwR3 | ForEach-Object { "$_" }) -join '|')
+$cwR4 = Resolve-CvGuiColumnWidths -Columns @(@{ Key = 'a' }, @{ Key = 'b' }) -Saved @(100, 200, 300)
+Assert-Eq   'Anchos: la lista de antes, si no cuadra, nada' '|' (@($cwR4 | ForEach-Object { "$_" }) -join '|')
 
 foreach ($par in @(
     @{ N = 'audio'; I = (Get-CvJobAudioBarItems) }
@@ -1332,14 +1362,27 @@ Assert-True 'Ventana: el resumen va por bloques (RichTextBox)' $script:sumRich
     # lo que evita recolocar la ventana y el divisor en cada arranque.
     $laySaved = Get-CvGuiLayout -Context $ctx -Key 'cola'
     Assert-True 'Ventana: al cerrar apunta como quedo' ($null -ne $laySaved -and [int]$laySaved.width -gt 0 -and [int]$laySaved.split -gt 0)
-    Assert-Eq   'Ventana: apunta todas las columnas' (Get-CvQueueColumns).Count (@($laySaved.cols).Count)
+    # Por la Key de cada columna (ConvertTo-CvGuiColumnWidths), no como lista por posicion.
+    $layKeys = @(if ($null -ne $laySaved -and $null -ne $laySaved.cols) { $laySaved.cols.PSObject.Properties | ForEach-Object { $_.Name } })
+    Assert-Eq   'Ventana: apunta todas las columnas, por su Key' ((@(Get-CvQueueColumns | ForEach-Object { $_.Key }) | Sort-Object) -join ',') ((@($layKeys) | Sort-Object) -join ',')
 
     [void](Save-CvGuiLayout -Context $ctx -Key 'cola' -Layout ([ordered]@{
         width     = 1000
         height    = 700
         maximized = $false
         split     = 300
-        cols      = @(400, 90, 105, 130, 55, 150, 70, 300, 80)
+        # Por Key y en OTRO orden que el catalogo: cada ancho tiene que ir a SU columna.
+        cols      = [ordered]@{
+            eta     = 80
+            prog    = 300
+            file    = 400
+            size    = 90
+            quality = 105
+            state   = 130
+            borders = 55
+            audio   = 150
+            worker  = 70
+        }
     }))
     $script:guiErr2 = ''
     $t2 = New-Object System.Windows.Forms.Timer
@@ -1361,7 +1404,7 @@ Assert-True 'Ventana: el resumen va por bloques (RichTextBox)' $script:sumRich
             $script:reW     = [int]$f2.Width
             $script:reH     = [int]$f2.Height
             $script:reSplit = [int]$f2.Controls.Find('cvSplit', $true)[0].SplitterDistance
-            $script:reCol0  = [int]$f2.Controls.Find('cvQueue', $true)[0].Columns[0].Width
+            $script:reCol0  = [int]$f2.Controls.Find('cvQueue', $true)[0].Columns[[int](Get-CvGuiCatalogIndex -Items (Get-CvQueueColumns) -Key 'file')].Width
             $f2.Close()
         } catch {
             $script:guiErr2 = "$_"
@@ -1611,6 +1654,17 @@ if ($null -eq $jobInfo) {
     Assert-Eq   'Filas audio: una por pista' 3 $aRows.Count
     Assert-Eq   'Filas audio: una marcada'   1 @($aRows | Where-Object { $_.Keep }).Count
     Assert-Eq   'Filas audio: la marcada es la predeterminada' 1 @($aRows | Where-Object { $_.Default }).Count
+    Assert-True 'Filas audio: sin medir, Start vacio' (@($aRows | Where-Object { $null -ne $_.Start }).Count -eq 0)
+    # 'Empieza (s)' es de CADA pista, este marcada o no y sea del idioma que sea.
+    $aStarts = @{}
+    $sIx = 0
+    foreach ($o in @($aOpts)) { $aStarts[[int]$o.Index] = [double](14.9 * $sIx); $sIx++ }
+    $aRowsS = @(Get-CvJobAudioRows -Options $aOpts -Tracks $draft.Audio -Starts $aStarts)
+    Assert-True 'Filas audio: Start en todas las pistas' (@($aRowsS | Where-Object { $null -eq $_.Start }).Count -eq 0)
+    $aNoM = @($aRowsS | Where-Object { -not $_.Keep })[0]
+    Assert-Eq   'Filas audio: Start de una NO marcada'   ([double]$aStarts[[int]$aNoM.Index]) ([double]$aNoM.Start)
+    Assert-Eq   'Filas audio: el Start no toca el Sync'  0.0 ([double]@($aRowsS | Where-Object { $_.Keep })[0].Sync)
+    Assert-True 'Columnas audio: Empieza junto a Sync'   ((Get-CvGuiCatalogIndex -Items (Get-CvJobAudioColumns) -Key 'start') -eq ((Get-CvGuiCatalogIndex -Items (Get-CvJobAudioColumns) -Key 'sync') - 1))
     $sRows = @(Get-CvJobSubRows -Options $sOpts -Selected $draft.Subtitles)
     Assert-Eq   'Filas subs: una por pista'  4 $sRows.Count
     Assert-Eq   'Filas subs: dos marcadas'   2 @($sRows | Where-Object { $_.Keep }).Count
@@ -1829,15 +1883,18 @@ if ($null -eq $jobInfo) {
                 $keyArgs[0] = (New-Object System.Windows.Forms.KeyEventArgs([System.Windows.Forms.Keys]::Enter)).psobject.BaseObject
                 [void]$onKey.Invoke($txL, $keyArgs)
                 $script:jobLangBox = "$($txL.Text)"
-                $script:jobLangRow = "$($lvAu.Items[1].SubItems[1].Text)"
+                $script:jobLangRow = "$($lvAu.Items[1].SubItems[[int](Get-CvGuiCatalogIndex -Items (Get-CvJobAudioColumns) -Key 'lang')].Text)"
                 # 'Detectar sincronia' vuelve a medir las pistas MARCADAS y pisa lo que tuvieran: se le
                 # pone a la 2a un retardo de mentira y, como la fixture esta alineada, vuelve a 0.
                 $txS = $f.Controls.Find('cvJobAudioSync', $true)[0]
                 $txS.Text = '127'
                 [void]$onKey.Invoke($txS, $keyArgs)
-                $script:jobSyncAntes = "$($lvAu.Items[1].SubItems[5].Text)"
+                $script:jobSyncAntes = "$($lvAu.Items[1].SubItems[[int](Get-CvGuiCatalogIndex -Items (Get-CvJobAudioColumns) -Key 'sync')].Text)"
                 $f.Controls.Find('cvJobAudioSyncDetect', $true)[0].PerformClick()
-                $script:jobSyncDespues = "$($lvAu.Items[1].SubItems[5].Text)"
+                $script:jobSyncDespues = "$($lvAu.Items[1].SubItems[[int](Get-CvGuiCatalogIndex -Items (Get-CvJobAudioColumns) -Key 'sync')].Text)"
+                # Y la columna 'Empieza (s)': medida en TODAS las pistas, tambien en las no marcadas.
+                $ixStart = [int](Get-CvGuiCatalogIndex -Items (Get-CvJobAudioColumns) -Key 'start')
+                $script:jobStarts = (@($lvAu.Items | ForEach-Object { "$($_.SubItems[$ixStart].Text)" }) -join ',')
                 $script:jobSyncCaja    = "$($txS.Text)"
                 $script:jobSyncMsg     = "$($f.Controls.Find('cvJobMsg', $true)[0].Text)"
                 $bDf.PerformClick()
@@ -1850,7 +1907,7 @@ if ($null -eq $jobInfo) {
                 $keyArgs2 = New-Object object[] 1
                 $keyArgs2[0] = (New-Object System.Windows.Forms.KeyEventArgs([System.Windows.Forms.Keys]::Enter)).psobject.BaseObject
                 [void]$txS.GetType().GetMethod('OnKeyDown', [System.Reflection.BindingFlags]'Instance, NonPublic').Invoke($txS, $keyArgs2)
-                $script:jobSubLangRow = "$($lvSu.Items[2].SubItems[1].Text)"
+                $script:jobSubLangRow = "$($lvSu.Items[2].SubItems[[int](Get-CvGuiCatalogIndex -Items (Get-CvJobSubColumns) -Key 'lang')].Text)"
                 # FASE A6. El escaneo, plegado: una linea con los tres valores, y las cajas ocultas
                 # hasta pulsarla.
                 $lnk = $f.Controls.Find('cvJobScanFold', $true)[0]
@@ -1905,6 +1962,7 @@ if ($null -eq $jobInfo) {
         Assert-Eq   'Editor: Intro deja el idioma como se guarda'    'eng' $script:jobLangBox
         Assert-Eq   'Editor: y la lista se entera sin salir del campo' 'eng' $script:jobLangRow
         Assert-Eq   'Sincronia: el retardo tecleado llega a la lista' '127' $script:jobSyncAntes
+        Assert-True ("Empieza: medida en todas las pistas ({0})" -f $script:jobStarts) (("$($script:jobStarts)" -ne '') -and ("$($script:jobStarts)" -notmatch '\?') -and (@("$($script:jobStarts)".Split(',')).Count -eq 3))
         Assert-Eq   'Sincronia: Detectar lo vuelve a medir (alineada = 0)' (Format-CvNumber 0) $script:jobSyncDespues
         Assert-Eq   'Sincronia: y la caja de la fila tambien'        (Format-CvNumber 0) $script:jobSyncCaja
         Assert-True 'Sincronia: y dice que ninguna lo necesita'      ($script:jobSyncMsg -match 'ninguna necesita')
@@ -2200,12 +2258,12 @@ if ($null -eq $jobInfo) {
                     $script:wizBtnFits = ([int]$cl[0].Height -le [int]$cl[0].Parent.Height)
                     $script:wizAuto    = ($f.Controls.Find('cvPrepAutoClose', $true).Count -eq 1)
                     $lst = $f.Controls.Find('cvPrepList', $true)[0]
-                    $script:wizRows = (@($lst.Items | ForEach-Object { "{0}={1}" -f $_.Text, $_.SubItems[1].Text }) -join ',')
+                    $script:wizRows = (@($lst.Items | ForEach-Object { "{0}={1}" -f $_.Text, $_.SubItems[[int](Get-CvGuiCatalogIndex -Items (Get-CvPrepareColumns) -Key 'state')].Text }) -join ',')
                     $script:wizCols = (@($lst.Columns | ForEach-Object { "$($_.Text)" }) -join '|')
                 # Sin barra horizontal de entrada: las columnas caben en lo que mide la lista.
                 $script:wizColsW = 0; foreach ($cc in $lst.Columns) { $script:wizColsW += [int]$cc.Width }
                 $script:wizListW = [int]$lst.ClientSize.Width
-                    $script:wizBord = (@($lst.Items | ForEach-Object { "$($_.SubItems[2].Text)" }) -join ',')
+                    $script:wizBord = (@($lst.Items | ForEach-Object { "$($_.SubItems[[int](Get-CvGuiCatalogIndex -Items (Get-CvPrepareColumns) -Key 'borders')].Text)" }) -join ',')
                     $tw.Stop()
                     $cl[0].PerformClick()
                 }
@@ -2277,7 +2335,7 @@ Assert-Eq   'Recorrido: columna de bordes' (@('prep.col.archivo', 'prep.col.esta
                 if ($sv.Count -gt 0) {
                     # El editor del PRIMERO esta abierto: esperar a que el segundo quede preparado.
                     if (-not $script:bgEdOpen) { $script:bgEdOpen = $true; $script:bgEditors++ }
-                    $row2 = "$($lst[0].Items[1].SubItems[1].Text)"
+                    $row2 = "$($lst[0].Items[1].SubItems[[int](Get-CvGuiCatalogIndex -Items (Get-CvPrepareColumns) -Key 'state')].Text)"
                     if ($row2 -ne (Get-CvText -Key 'prep.est.preparado')) {
                         $script:bgWaits++
                         if ($script:bgWaits -gt 200) { $t2.Stop(); $script:bgErr = "el segundo no se preparo con el editor abierto (estado: $row2)"; foreach ($fm in $forms) { $fm.Close() } }
@@ -2305,7 +2363,7 @@ Assert-Eq   'Recorrido: columna de bordes' (@('prep.col.archivo', 'prep.col.esta
                 }
                 $cl = @($forms | ForEach-Object { $_.Controls.Find('cvPrepClose', $true) } | Where-Object { $_ })
                 if ($cl.Count -gt 0 -and "$($cl[0].Text)" -eq (Get-CvText -Key 'comun.cerrar')) {
-                    $script:bgRows = (@($lst[0].Items | ForEach-Object { "{0}={1}" -f $_.Text, $_.SubItems[1].Text }) -join ',')
+                    $script:bgRows = (@($lst[0].Items | ForEach-Object { "{0}={1}" -f $_.Text, $_.SubItems[[int](Get-CvGuiCatalogIndex -Items (Get-CvPrepareColumns) -Key 'state')].Text }) -join ',')
                     $t2.Stop()
                     $cl[0].PerformClick()
                 }
@@ -2354,7 +2412,16 @@ if (-not $sta) {
         height    = 600
         maximized = $false
         split     = 300
-        cols      = @(240, 90, 130, 55, 150, 70, 300, 80)
+        cols      = [ordered]@{
+            file    = 240
+            size    = 90
+            state   = 130
+            borders = 55
+            audio   = 150
+            worker  = 70
+            prog    = 300
+            eta     = 80
+        }
     }))
     $script:foErr   = ''
     $script:foWaits = 0

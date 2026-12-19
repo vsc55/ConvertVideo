@@ -63,10 +63,10 @@ function Show-CvMaintenanceWindow {
     $lv.MultiSelect   = $false
     $lv.Font          = (New-CvGuiFont 9)
     $lv.Name          = 'cvMaintList'
-    [void]$lv.Columns.Add((Get-CvText -Key 'mant.col.que'), 300)
-    [void]$lv.Columns.Add((Get-CvText -Key 'mant.col.cuantos'), 70, 'Right')
-    [void]$lv.Columns.Add((Get-CvText -Key 'mant.col.pierde'), 300)
-    [void](Set-CvGuiListFillColumn -List $lv -Index 2 -Min 240)
+    # Las columnas, del catalogo (Get-CvSetupMaintenanceColumns); cada celda va por su Key.
+    $colsM = Get-CvSetupMaintenanceColumns
+    [void](Add-CvGuiListColumns -List $lv -Columns $colsM)
+    [void](Set-CvGuiListFillColumn -List $lv -Index (Get-CvGuiCatalogIndex -Items $colsM -Key 'loses') -Min 240)
     [void](Set-CvGuiDoubleBuffered -Control $lv)
     $grid.Controls.Add($lv, 0, 1)
 
@@ -105,9 +105,11 @@ function Show-CvMaintenanceWindow {
         try {
             $lv.Items.Clear()
             foreach ($i in $st.Items) {
-                $it = New-Object System.Windows.Forms.ListViewItem("$($i.Text)")
-                [void]$it.SubItems.Add("$($i.Count)")
-                [void]$it.SubItems.Add("$($i.Detail)")
+                $it = New-CvGuiListItem -Columns $colsM -Cells @{
+                    what  = "$($i.Text)"
+                    count = "$($i.Count)"
+                    loses = "$($i.Detail)"
+                }
                 # Lo que no tiene nada que borrar se ensena apagado: se ve que no hay, sin quitarlo.
                 if ([int]$i.Count -le 0) { $it.ForeColor = (Get-CvGuiCurrentPalette).Muted }
                 [void]$lv.Items.Add($it)

@@ -57,8 +57,9 @@ function Format-CvQueueQualityCell {
 
 function Format-CvQueueRow {
     <#
-        PURO. Las celdas de una fila de la cola, en el orden del catalogo (Get-CvQueueColumns):
-        archivo, tamano, calidad, estado, bordes, audio, worker, progreso y ETA. Separado de la ventana para poder probarlo sin abrir nada (y para que la consola
+        PURO. Las celdas de una fila de la cola, en el orden del catalogo (Get-CvQueueColumns): se
+        arman por la Key de cada columna y Get-CvGuiCatalogCells las coloca, asi que reordenar o anadir
+        columnas no descuadra la fila (antes era una lista que SUPONIA ese orden). Separado de la ventana para poder probarlo sin abrir nada (y para que la consola
         pudiera pintar lo mismo el dia que haga falta).
 
         - 'Codificando': paso + barra + % + velocidad, exactamente lo que publica el worker.
@@ -105,21 +106,24 @@ function Format-CvQueueRow {
     elseif ($Row.State -eq 'pending') {
         $prog = (Get-CvText -Key 'cola.faltaprep')
     }
-    return @(
-        "$($Row.Name)"
-        (Format-CvSize -Kb $Row.SizeKb)
-        (Format-CvQueueQualityCell -Source "$($Row.Quality)" -Output "$($Row.QualityOut)" -Enlarges ([bool]$Row.Enlarges))
-        "$($Row.StateText)"
+    $celdas = @{
+        file    = "$($Row.Name)"
+        size    = (Format-CvSize -Kb $Row.SizeKb)
+        quality = (Format-CvQueueQualityCell -Source "$($Row.Quality)" -Output "$($Row.QualityOut)" -Enlarges ([bool]$Row.Enlarges))
+        state   = "$($Row.StateText)"
         # Salen del JOB; sin job (sin preparar, o ya hecho y borrado) no hay nada que decir -y 'sin
         # audio' ahi seria mentira: es que no se sabe-. En los ya CONVERTIDOS, los bordes se deducen
         # comparando proporciones (BorderGuess, ver Get-CvBorderFromSizes), que es lo unico que se
         # puede saber cuando el job ya no esta.
-        $(if ([bool]$Row.HasJob) { Format-CvJobBorderCell -Crop "$($Row.Crop)" -Detect ([bool]$Row.Detect) -Short } else { "$($Row.BorderGuess)" })
-        $(if ([bool]$Row.HasJob) { Format-CvJobAudioCell -Tracks @($Row.AudioTracks) -Skip ([bool]$Row.AudioSkip) } else { '' })
-        $(if ([int]$Row.WorkerPid -gt 0) { '#{0}' -f $Row.WorkerPid } else { '' })
-        $prog
-        $eta
-    )
+        borders = $(if ([bool]$Row.HasJob) { Format-CvJobBorderCell -Crop "$($Row.Crop)" -Detect ([bool]$Row.Detect) -Short } else { "$($Row.BorderGuess)" })
+        audio   = $(if ([bool]$Row.HasJob) { Format-CvJobAudioCell -Tracks @($Row.AudioTracks) -Skip ([bool]$Row.AudioSkip) } else { '' })
+        worker  = $(if ([int]$Row.WorkerPid -gt 0) { '#{0}' -f $Row.WorkerPid } else { '' })
+        prog    = $prog
+        eta     = $eta
+    }
+    # Asignacion directa: Get-CvGuiCatalogCells hace 'return ,$out', y envolverla en @() la anidaria.
+    $fila = Get-CvGuiCatalogCells -Columns (Get-CvQueueColumns) -Cells $celdas
+    return @($fila)
 }
 
 function Get-CvQueueSummaryParts {
@@ -884,6 +888,22 @@ function Get-CvConvertLogChoices {
         }
     }
     return @($out)
+}
+
+function Get-CvPrepareColumns {
+    <#
+        Las columnas de PREPARAR PENDIENTES, como DATOS (igual que Get-CvQueueColumns): la ventana las
+        monta con Add-CvGuiListColumns y escribe cada celda por su Key (Set-CvGuiListCell), nunca por
+        su numero. 'Bordes': en que archivos ha entrado el recorte y con que tamano quedan, sin abrir
+        nada. 'Detalle' es la que se estira con la ventana (la ventana la busca por su Key).
+    #>
+    $cols = @(
+        @{ Key = 'file';    Text = (Get-CvText -Key 'prep.col.archivo'); Width = 360 }
+        @{ Key = 'state';   Text = (Get-CvText -Key 'prep.col.estado');  Width = 130 }
+        @{ Key = 'borders'; Text = (Get-CvText -Key 'prep.col.bordes');  Width = 150 }
+        @{ Key = 'detail';  Text = (Get-CvText -Key 'prep.col.detalle'); Width = 300 }
+    )
+    return ,$cols
 }
 
 function Get-CvPrepareEndState {

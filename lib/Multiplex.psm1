@@ -100,12 +100,30 @@ function Get-CvMultiplexArgs {
     #>
     param([Parameter(Mandatory)]$Context, [Parameter(Mandatory)]$Info, [Parameter(Mandatory)]$Plan)
     $ffArgs = @('-hide_banner','-y','-threads',"$($Context.Threads)")
-    $ffArgs += @('-i',$Plan.VideoSrc)                                       # input 0 = video
+    # Una fuente sin pts (AVI: Resolve-CvVideoCopySource) los necesita rellenados en CADA entrada que
+    # la lee, o copiar su video a MKV falla ("Can't write packet with unknown timestamp"). Solo rellena
+    # los que faltan; a un temporal propio (MKV) no se le pone.
+    $srcIn = $(if ([bool]$Plan.GenPts) { @('-fflags','+genpts','-i',$Plan.File) } else { @('-i',$Plan.File) })
+    $ffArgs += $(if ("$($Plan.VideoSrc)" -eq "$($Plan.File)") { $srcIn } else { @('-i',$Plan.VideoSrc) })   # input 0 = video
     foreach ($a in $Plan.TempAudio) { $ffArgs += @('-i', "$($a.File)") }    # inputs 1..M = audios recodificados
-    if ($Plan.NeedOrig) { $ffArgs += @('-i',$Plan.File) }                   # input N = original (subs/adjuntos/capitulos/audio copy)
-    # Subtitulos con fichero externo (rescatados a temporal): un input propio a partir del siguiente libre
-    # (video + audios recodificados + original). Resolve-CvSubtitleInputs fija su .InputIndex.
+    if ($Plan.NeedOrig) { $ffArgs += $srcIn }                               # input N = original (subs/adjuntos/capitulos/audio copy)
     $nextIn = 1 + $Plan.TempAudio.Count + $(if ($Plan.NeedOrig) { 1 } else { 0 })
+    # Los subtitulos NUNCA salen de la misma entrada que un audio o un video: ffmpeg sigue leyendo la
+    # entrada que trae subtitulos (pocos paquetes y muy separados) por delante de las demas, y lo que
+    # venga con ellos se escribe lejos de su video (medido: el audio, hasta 157 s en 3 min). Al saltar,
+    # el reproductor cae en un video sin su audio y se queda MUDO. Pasa si el audio se COPIA del
+    # original (sale de OrigInput, igual que los subs): entonces los subs embebidos van por una entrada
+    # propia, el original otra vez. Con el audio recodificado (temporal aparte) OrigInput solo da subs.
+    $audioDelOrig = ($Plan.TempAudio.Count -eq 0) -and ((@($Plan.CopyAudio).Count -gt 0) -or ([bool]$Plan.LegacyCopy -and [bool]$Plan.HasOrigAudio))
+    $subEmb = @(@($Plan.Subs) | Where-Object { $_ -and -not ($_.PSObject.Properties['File'] -and "$($_.File)") })
+    $subsInput = $Plan.OrigInput
+    if ($Plan.NeedOrig -and $audioDelOrig -and $subEmb.Count -gt 0) {
+        $ffArgs += $srcIn                                                   # input N+1 = original, solo para sus subtitulos
+        $subsInput = $nextIn
+        $nextIn++
+    }
+    # Subtitulos con fichero externo (rescatados a temporal): un input propio a partir del siguiente libre
+    # (video + audios recodificados + original [+ original para subs]). Resolve-CvSubtitleInputs fija su .InputIndex.
     $subIn  = Resolve-CvSubtitleInputs -Subtitles $Plan.Subs -NextInput $nextIn
     $ffArgs += @($subIn.Inputs)
 
@@ -160,7 +178,7 @@ function Get-CvMultiplexArgs {
     # (filename/mimetype), fuente unica compartida con la ejecucion en una pasada. Los subs EMBEBIDOS
     # vienen del original; los rescatados, de su input externo (.InputIndex ya fijado). El codec de subs
     # va por pista ('-c:s:N srt|copy' dentro de Get-CvSubtitleMapArgs), asi que no hay '-c:s copy' global.
-    $ffArgs += (Get-CvSubtitleMapArgs   -Subtitles $subIn.Subs     -InputIndex $Plan.OrigInput)
+    $ffArgs += (Get-CvSubtitleMapArgs   -Subtitles $subIn.Subs     -InputIndex $subsInput)
     $ffArgs += (Get-CvAttachmentMapArgs -Attachments $Plan.KeepAtt -InputIndex $Plan.OrigInput)
 
     $ffArgs += @('-c:v','copy','-c:a','copy')
@@ -258,6 +276,8 @@ function Invoke-Multiplex {
             # ¿El original tiene audio? (para el copy clásico: una fuente MUDA da salida solo-vídeo).
             HasOrigAudio = (@(Get-AudioStreams -Info $Info).Count -gt 0)
             VideoFromSource = [bool]$VideoFromSource
+            # Fuente sin pts (AVI): -fflags +genpts en sus entradas (Resolve-CvVideoCopySource).
+            GenPts     = [bool](Resolve-CvVideoCopySource -Context $Context -Info $Info -VideoIndex $VideoIndex).GenPts
         }
         $ffArgs = Get-CvMultiplexArgs -Context $Context -Info $Info -Plan $plan
 
@@ -287,22 +307,30 @@ function Get-CvVideoSwapArgs {
         recodifica nada. Es lo que permite aplicar 'si engorda, quedate el original' cuando el
         fichero final ya esta escrito de una sola pasada.
 
-        El video entra por el input 1 (el original) y el resto por el 0 (la salida ya hecha). Al
-        video se le re-fija idioma/titulo como hace el multiplex, para que no arrastre los del
-        origen, y se marca el fichero (CV_VIDEO) igual que en el camino por etapas.
+        El video entra por el input 1 (el original), el audio por el 0 (la salida ya hecha) y los
+        subtitulos por el 2 (la salida ya hecha OTRA VEZ): nunca en la misma entrada que el audio, o
+        ffmpeg escribe el audio lejos de su video y al saltar el reproductor se queda mudo (ver
+        Get-CvMultiplexArgs; medido en una pelicula: el audio, hasta 2,8 GB lejos). Adjuntos, metadatos
+        y capitulos no son paquetes: siguen del 0. Al video se le re-fija idioma/titulo como hace el
+        multiplex, para que no arrastre los del origen, y se marca el fichero (CV_VIDEO) igual que en el
+        camino por etapas.
     #>
     param(
         [Parameter(Mandatory)]$Context,
         [Parameter(Mandatory)][string]$OutFile,
         [Parameter(Mandatory)][string]$SrcFile,
         [Parameter(Mandatory)][string]$TmpFile,
-        [int]$VideoIndex = -1
+        [int]$VideoIndex = -1,
+        # La fuente no trae pts (AVI, Resolve-CvVideoCopySource): se rellenan en SU entrada.
+        [bool]$GenPts = $false
     )
     $vmap = $(if ($VideoIndex -ge 0) { "1:{0}" -f $VideoIndex } else { '1:v:0' })
     $a = @('-hide_banner', '-y')
     if ([int]$Context.Threads -gt 0) { $a += @('-threads', "$($Context.Threads)") }
-    $a += @('-i', $OutFile, '-i', $SrcFile)
-    $a += @('-map', $vmap, '-map', '0:a?', '-map', '0:s?', '-map', '0:t?')
+    $a += @('-i', $OutFile)
+    if ($GenPts) { $a += @('-fflags', '+genpts') }
+    $a += @('-i', $SrcFile, '-i', $OutFile)
+    $a += @('-map', $vmap, '-map', '0:a?', '-map', '2:s?', '-map', '0:t?')
     $a += @('-map_metadata', '0', '-map_chapters', '0')
     $a += @('-metadata:s:v', 'title=', '-metadata:s:v', 'language=und')
     $a += @('-metadata', 'CV_VIDEO=original')
@@ -320,14 +348,15 @@ function Invoke-CvVideoSwap {
         [Parameter(Mandatory)]$Context,
         [Parameter(Mandatory)][string]$File,
         [Parameter(Mandatory)][string]$OutFile,
-        [int]$VideoIndex = -1
+        [int]$VideoIndex = -1,
+        [bool]$GenPts = $false
     )
     # El remux se escribe en el .part de la salida, JUNTO a ella: asi sustituirla es renombrar. Con el
     # temporal en Proceso\ -que puede estar en otro disco (paths.*)- 'mover' era COPIAR el fichero
     # entero con el nombre final, y habiendo borrado ya la salida buena antes de empezar.
     $tmp  = Get-CvPartialPath -Path $OutFile
     if (Test-Path -LiteralPath $tmp) { Remove-Item -Force -LiteralPath $tmp -ErrorAction SilentlyContinue }
-    $ffArgs = Get-CvVideoSwapArgs -Context $Context -OutFile $OutFile -SrcFile $File -TmpFile $tmp -VideoIndex $VideoIndex
+    $ffArgs = Get-CvVideoSwapArgs -Context $Context -OutFile $OutFile -SrcFile $File -TmpFile $tmp -VideoIndex $VideoIndex -GenPts $GenPts
     Start-CvStep $Context 'MULTIPLEX' (Get-CvText -Key 'mx.cambiando')
     $code = Invoke-ToolShow -Exe $Context.FFmpeg -Arguments $ffArgs -Context $Context
     $ok = (($code -eq 0) -and (Test-Path -LiteralPath $tmp) -and ((Get-Item -LiteralPath $tmp).Length -gt 0))

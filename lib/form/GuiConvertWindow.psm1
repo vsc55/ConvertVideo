@@ -1595,16 +1595,12 @@ function Show-CvConvertWindow {
                 -Saved ([int](Get-CvGuiLayoutValue -Layout $lay -Name 'split' -Default 0)) `
                 -Min1 $split.Panel1MinSize -Min2 $split.Panel2MinSize -SplitterWidth $split.SplitterWidth
         } catch {}
-        # Anchos de columna recordados (la de progreso no: se estira sola, ver $fitCols).
+        # Anchos de columna recordados, por la Key de cada columna (la de progreso no: se estira sola,
+        # ver $fitCols). Resolve-CvGuiColumnWidths entiende tambien la lista de antes (por posicion).
         try {
-            $cw = @(Get-CvGuiLayoutValue -Layout $lay -Name 'cols' -Default @())
-            if ($cw.Count -eq $lv.Columns.Count) {
-                for ($i = 0; $i -lt $cw.Count; $i++) {
-                    $n = 0
-                    if ($i -ne $iProg -and [int]::TryParse("$($cw[$i])", [ref]$n) -and $n -ge 20 -and $n -le 2000) {
-                        $lv.Columns[$i].Width = $n
-                    }
-                }
+            $cw = Resolve-CvGuiColumnWidths -Columns $cols -Saved (Get-CvGuiLayoutValue -Layout $lay -Name 'cols' -Default $null) -Skip @('prog')
+            for ($i = 0; $i -lt @($cw).Count -and $i -lt $lv.Columns.Count; $i++) {
+                if ($null -ne $cw[$i]) { $lv.Columns[$i].Width = [int]$cw[$i] }
             }
         } catch {}
         # El PRIMER refresco sin sondas (ffprobe de calidad y bordes): la lista sale ya y lo que
@@ -1661,8 +1657,10 @@ function Show-CvConvertWindow {
             try {
                 $max = ($form.WindowState -eq [System.Windows.Forms.FormWindowState]::Maximized)
                 $rb  = if ($form.WindowState -eq [System.Windows.Forms.FormWindowState]::Normal) { $form.Bounds } else { $form.RestoreBounds }
-                $cw  = @()
-                foreach ($c in $lv.Columns) { $cw += [int]$c.Width }
+                # Por la Key de cada columna, no por su posicion (ConvertTo-CvGuiColumnWidths).
+                $anchos = @()
+                foreach ($c in $lv.Columns) { $anchos += [int]$c.Width }
+                $cw  = ConvertTo-CvGuiColumnWidths -Columns $cols -Widths $anchos
                 [void](Save-CvGuiLayout -Context $Context -Key 'cola' -Layout ([ordered]@{
                     width     = [int]$rb.Width
                     height    = [int]$rb.Height

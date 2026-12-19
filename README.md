@@ -12,6 +12,7 @@
 ![Top Language](https://img.shields.io/github/languages/top/vsc55/ConvertVideo)
 ![Maintenance](https://img.shields.io/maintenance/yes/2026)
 ![Author](https://img.shields.io/badge/author-VSC55-lightgrey)
+[![Documentación](https://img.shields.io/badge/docs-vsc55.github.io%2FConvertVideo-blue)](https://vsc55.github.io/ConvertVideo/)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/vsc55/ConvertVideo)
 [![GitHub Stars](https://img.shields.io/github/stars/vsc55/ConvertVideo?style=social)](https://github.com/vsc55/ConvertVideo/stargazers)
 

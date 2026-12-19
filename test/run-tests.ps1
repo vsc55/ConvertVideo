@@ -15,6 +15,7 @@
       powershell -ExecutionPolicy Bypass -File test\run-tests.ps1                 # GPU (hevc_nvenc)
       powershell -ExecutionPolicy Bypass -File test\run-tests.ps1 -Encoder libx265 # CPU (portable)
       powershell -ExecutionPolicy Bypass -File test\run-tests.ps1 -Keep            # no borra el area temporal
+      powershell -ExecutionPolicy Bypass -File test\run-tests.ps1 -BetaMkvmerge    # con la BETA test.betaMkvmergeAvi
 #>
 [CmdletBinding()]
 param(
@@ -23,7 +24,11 @@ param(
     [switch]$Keep,
     # Ejecuta la bateria por la ruta de UNA SOLA PASADA: pone encode.onePass en el config
     # aislado (el volumen por defecto, 'loudnorm', ya es elegible). Misma verificacion de salidas.
-    [switch]$OnePass
+    [switch]$OnePass,
+    # Enciende la BETA test.betaMkvmergeAvi (copiar el video de un AVI con fotogramas B pasandolo por
+    # mkvmerge, exacto). Necesita mkvmerge.exe (opcional de mkvtoolnix). Cambia lo que se espera de los
+    # dos casos de AVI H.264 con fotogramas B: con ella salen exactos; sin ella, como siempre.
+    [switch]$BetaMkvmerge
 )
 
 $ErrorActionPreference = 'Stop'
@@ -67,6 +72,78 @@ function New-TestProfile([string]$enc) {
         'copy'       { New-CvProfile -VideoEncoder 'copy' -AudioEncoder 'copy' }
     }
 }
+# Una entrada SINTETICA de -Seconds s (tamano pequeno, se codifica rapido) con audio y un subtitulo srt
+# con solo DOS lineas: al principio y casi al final. Ese subtitulo 'escaso' es lo que destapaba el mal
+# entrelazado (ver Get-InterleaveGap): hace falta que dure lo bastante, en 4 s no se ve.
+function New-SparseSubsInput {
+    param([string]$Path, [int]$Seconds, [string]$Rate = '24000/1001')
+    $srt = [System.IO.Path]::ChangeExtension($Path, '.srt')
+    $fin = [TimeSpan]::FromSeconds($Seconds - 5)
+    Set-Content -LiteralPath $srt -Encoding ASCII -Value @(
+        '1'
+        '00:00:01,000 --> 00:00:03,000'
+        'Principio'
+        ''
+        '2'
+        ('{0:hh\:mm\:ss},000 --> {0:hh\:mm\:ss},900' -f $fin)
+        'Final'
+        ''
+    )
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    & "$($ctx.FFmpeg)" -v quiet -y -f lavfi -t $Seconds -i ("testsrc2=size=320x240:rate={0}" -f $Rate) `
+        -f lavfi -t $Seconds -i 'sine=frequency=440:sample_rate=48000' -i $srt `
+        -map 0:v -map 1:a -map 2:s -c:v libx264 -crf 20 -preset veryfast -pix_fmt yuv420p -c:a aac -c:s srt `
+        -metadata:s:a:0 language=spa -metadata:s:s:0 language=spa $Path 2>&1 | Out-Null
+    $ErrorActionPreference = $old
+    Remove-Item -LiteralPath $srt -Force -ErrorAction SilentlyContinue
+    return (Test-Path -LiteralPath $Path)
+}
+
+# Lo peor que se separa del VIDEO un paquete de audio o de subtitulo en el ORDEN DEL ARCHIVO: su tiempo
+# menos el del ultimo video escrito antes que el, dentro del tramo con video (un audio que dura mas que
+# el video va detras de su ultimo fotograma, y eso es legitimo). Bien entrelazado: decimas de segundo.
+# Mal: el reproductor salta al video de un instante, el audio de ese instante esta en otra parte del
+# archivo y se queda MUDO (caso real, VLC con las flechas). Pasaba al sacar los subtitulos de la misma
+# entrada que el audio (multiplex con audio copiado; cambio de video de 'quedarse el original').
+$maxInterleaveGap = 2.0
+function Get-InterleaveGap {
+    param([string]$File)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $vids = @(@((Get-MediaInfo -Context $ctx -File $File).streams) | Where-Object { $_.codec_type -eq 'video' } | ForEach-Object { [int]$_.index })
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $lines = @(& "$($ctx.FFprobe)" -v error -show_entries packet=stream_index,pts_time -of csv=p=0 $File 2>$null)
+    $ErrorActionPreference = $old
+    # Dos pasadas sobre las lineas, sin acumular (un '+=' por paquete es cuadratico en PowerShell).
+    $vMax = -1.0
+    foreach ($l in $lines) {
+        $c = "$l".Split(',')
+        $t = 0.0
+        if ($c.Count -ge 2 -and ($vids -contains [int]$c[0]) -and [double]::TryParse($c[1], [System.Globalization.NumberStyles]::Float, $inv, [ref]$t) -and $t -gt $vMax) { $vMax = $t }
+    }
+    $gap = 0.0
+    $v = $null
+    foreach ($l in $lines) {
+        $c = "$l".Split(',')
+        $t = 0.0
+        if ($c.Count -lt 2 -or -not [double]::TryParse($c[1], [System.Globalization.NumberStyles]::Float, $inv, [ref]$t)) { continue }
+        if ($vids -contains [int]$c[0]) { $v = $t; continue }
+        if ($null -eq $v -or $t -gt $vMax) { continue }
+        $d = [math]::Abs($t - $v)
+        if ($d -gt $gap) { $gap = $d }
+    }
+    return $gap
+}
+
+# La huella de cada fotograma decodificado del video (framemd5), en orden: dos archivos con la misma
+# lista tienen la MISMA imagen fotograma a fotograma (para comprobar que una copia es exacta).
+function Get-FrameHashes {
+    param([string]$File)
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $h = @(& "$($ctx.FFmpeg)" -v error -i $File -map 0:v:0 -f framemd5 - 2>$null | Where-Object { "$_" -notmatch '^#' } | ForEach-Object { ("$_".Split(',')[-1]).Trim() })
+    $ErrorActionPreference = $old
+    return ,$h
+}
+
 $expectedVCodec = @{
     hevc_nvenc = 'hevc'
     libx265    = 'hevc'
@@ -191,7 +268,7 @@ $tempRoot = Join-Path $env:TEMP ('cv-test-' + [guid]::NewGuid().ToString('N'))
 $results = @()
 
 Write-Host ''
-Write-Host ('=== BATERIA DE TESTS (encoder={0}{1}) ===' -f $Encoder, $(if ($OnePass) { ', UNA SOLA PASADA [rc]' } else { ', POR ETAPAS' })) -ForegroundColor Cyan
+Write-Host ('=== BATERIA DE TESTS (encoder={0}{1}{2}) ===' -f $Encoder, $(if ($OnePass) { ', UNA SOLA PASADA [rc]' } else { ', POR ETAPAS' }), $(if ($BetaMkvmerge) { ', BETA mkvmerge' } else { '' })) -ForegroundColor Cyan
 Write-Host ('Root aislado: {0}' -f $tempRoot)
 
 # --- Root AISLADO: no se toca NADA del proyecto real (ni config.json ni carpetas de trabajo).
@@ -218,6 +295,8 @@ try {
     # Con -OnePass se usa ademas el volumen POR DEFECTO ('loudnorm'), elegible y resuelto en el propio
     # filtergraph (sin pasada de analisis previa, que solo hace falta con 'peak'). syncAdelay ya es true.
     $cfg['encode']['onePass'] = [bool]$OnePass
+    # La beta de mkvmerge tambien se FIJA (no se hereda del config del usuario), por lo mismo.
+    $cfg['test']['betaMkvmergeAvi'] = [bool]$BetaMkvmerge
     # Y las CARPETAS DE TRABAJO, siempre bajo el root aislado. Sin esto se heredan las del config
     # del usuario ('paths.base' o cualquiera de las cuatro) y la bateria escribe en SU material:
     # paso de verdad -una corrida dejo las fixtures y sus salidas en la carpeta buena-. Las claves
@@ -291,13 +370,15 @@ try {
     # cambia la imagen y el original sirve de sustituto) y se le pone un job con un perfil casi SIN
     # PERDIDA, que seguro sale mas grande que la entrada. Con keepOriginal en el job, el worker tiene
     # que tirar lo codificado y multiplexar el video original, y marcarlo en la salida.
-    $keepName = 'keep-original-1080p'
-    $keepSrc  = Join-Path $ctx.Original ("{0}.mp4" -f $keepName)
-    & "$($ctx.FFmpeg)" -v quiet -y -i (Join-Path $PSScriptRoot 'video-1080p-basico.mp4') `
-        -t 4 -r 24000/1001 -c:v libx264 -crf 20 -preset veryfast -c:a copy $keepSrc 2>&1 | Out-Null
-    $keepOk = Test-Path -LiteralPath $keepSrc
+    # Dura 60 s y lleva un subtitulo con solo dos lineas: en una pasada, ponerle el video original es
+    # un remux aparte (Get-CvVideoSwapArgs) que sacaba los subtitulos de la misma entrada que el audio
+    # y lo dejaba mal entrelazado (Get-InterleaveGap). Con 4 s y sin subtitulos no se veia.
+    $keepName = 'keep-original-subs'
+    $keepSrc  = Join-Path $ctx.Original ("{0}.mkv" -f $keepName)
+    $keepOk = New-SparseSubsInput -Path $keepSrc -Seconds 60
     if ($keepOk) {
         $keepInfo = Get-MediaInfo -Context $ctx -File $keepSrc
+        $keepSubs = @(Get-SubtitleStreams -Info $keepInfo | ForEach-Object { ConvertTo-SubSel $_ -Forced $false -Default $false })
         $keepJob = [ordered]@{
             file           = $keepSrc
             # Audio recodificado a proposito: asi con -OnePass el caso es elegible para la pasada
@@ -316,14 +397,204 @@ try {
             }
             audio          = @{
                 skip   = $false
+                tracks = @(@{ index = 1; is51 = $false; sync = 0; lang = 'spa'; default = $true })
+            }
+            subtitles      = @($keepSubs)
+        }
+        Write-CvJob -Context $ctx -Name $keepName -Job $keepJob
+        Write-Host ('  job: {0}   (perfil casi sin perdida + keepOriginal, 60 s con subtitulos)' -f $keepName)
+    } else {
+        Write-Host '  [AVISO] no se pudo fabricar la entrada de keepOriginal; ese caso se salta' -ForegroundColor Yellow
+    }
+
+    # --- Casos aparte: COPIAR el video de un AVI (sin pts, el instante en que se muestra cada fotograma) ---
+    # Copiarlo tal cual a MKV fallaba entero ("Can't write packet with unknown timestamp"). Ahora se le
+    # rellenan (-fflags +genpts, Resolve-CvVideoCopySource): en Xvid/DivX, exacto. Con H.264 con
+    # fotogramas B eso PIERDE fotogramas, asi que 'si engorda, quedarse con el original' se queda con lo
+    # recodificado. No dependen del encoder de la bateria: el Xvid se copia y el otro usa su perfil.
+    $axName = 'avi-xvid-copia'
+    $axSrc  = Join-Path $ctx.Original ("{0}.avi" -f $axName)
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    & "$($ctx.FFmpeg)" -v quiet -y -f lavfi -t 20 -i 'testsrc2=size=640x352:rate=25' -f lavfi -t 20 -i 'sine=frequency=440:sample_rate=48000' `
+        -c:v mpeg4 -vtag XVID -bf 2 -q:v 4 -c:a libmp3lame -b:a 128k $axSrc 2>&1 | Out-Null
+    $ErrorActionPreference = $old
+    $axOk = Test-Path -LiteralPath $axSrc
+    if ($axOk) {
+        Write-CvJob -Context $ctx -Name $axName -Job ([ordered]@{
+            file           = $axSrc
+            profile        = (New-CvProfile -VideoEncoder 'copy' -AudioEncoder 'copy')
+            ffmpegVersion  = $ctx.FFmpegVersion
+            aacgainVersion = $ctx.AacGainVersion
+            video          = @{
+                skip   = $true
+                index  = 0
+                crop   = ''
+                resize = ''
+                anim   = $false
+                hdr    = $false
+            }
+            audio          = @{
+                skip  = $true
+                index = 1
+                is51  = $false
+                sync  = 0
+                lang  = ''
+            }
+            subtitles      = @()
+        })
+        Write-Host ('  job: {0}   (AVI Xvid con fotogramas B, copiado tal cual)' -f $axName)
+    }
+    # AVI H.264 CON fotogramas B a 23.976 fps, el que fuerza la config de serie: con otro fps la imagen
+    # 'cambia' y nunca se elegiria el original, con o sin la proteccion (el caso no probaria nada).
+    # Copiada con genpts pierde un fotograma (480 -> 479, medido); con mkvmerge (beta), ninguno.
+    $newH264bAvi = {
+        param([string]$Path)
+        $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        & "$($ctx.FFmpeg)" -v quiet -y -f lavfi -t 20 -i 'testsrc2=size=640x360:rate=24000/1001' -f lavfi -t 20 -i 'sine=frequency=440:sample_rate=48000' `
+            -c:v libx264 -bf 2 -crf 20 -preset veryfast -pix_fmt yuv420p -c:a aac $Path 2>&1 | Out-Null
+        $ErrorActionPreference = $old
+        return (Test-Path -LiteralPath $Path)
+    }
+    # El mismo AVI, COPIADO con un perfil de copia: sin la beta sale (con su aviso) perdiendo un
+    # fotograma; con ella, exacto.
+    $acName = 'avi-h264b-copia'
+    $acSrc  = Join-Path $ctx.Original ("{0}.avi" -f $acName)
+    $acOk   = & $newH264bAvi $acSrc
+    if ($acOk) {
+        Write-CvJob -Context $ctx -Name $acName -Job ([ordered]@{
+            file           = $acSrc
+            profile        = (New-CvProfile -VideoEncoder 'copy' -AudioEncoder 'copy')
+            ffmpegVersion  = $ctx.FFmpegVersion
+            aacgainVersion = $ctx.AacGainVersion
+            video          = @{
+                skip   = $true
+                index  = 0
+                crop   = ''
+                resize = ''
+                anim   = $false
+                hdr    = $false
+            }
+            audio          = @{
+                skip  = $true
+                index = 1
+                is51  = $false
+                sync  = 0
+                lang  = ''
+            }
+            subtitles      = @()
+        })
+        Write-Host ('  job: {0}   (AVI H.264 con fotogramas B, copiado tal cual)' -f $acName)
+    }
+    $ahName = 'keep-original-avi-h264b'
+    $ahSrc  = Join-Path $ctx.Original ("{0}.avi" -f $ahName)
+    $ahOk   = & $newH264bAvi $ahSrc
+    if ($ahOk) {
+        $ahInfo = Get-MediaInfo -Context $ctx -File $ahSrc
+        Write-CvJob -Context $ctx -Name $ahName -Job ([ordered]@{
+            file           = $ahSrc
+            # Casi sin perdida: sale bastante mas grande que el original, asi que sin la proteccion se
+            # quedaria el video del AVI (y perderia 2 fotogramas al copiarlo).
+            profile        = (New-CvProfile -VideoEncoder 'libx264' -Crf 1 -AudioEncoder 'aac_coder' -AudioBitrate '128k')
+            ffmpegVersion  = $ctx.FFmpegVersion
+            aacgainVersion = $ctx.AacGainVersion
+            video          = @{
+                skip         = $false
+                index        = 0
+                crop         = ''
+                resize       = ''
+                anim         = $false
+                hdr          = $false
+                keepOriginal = $true
+            }
+            audio          = @{
+                skip   = $false
+                tracks = @(@{ index = 1; is51 = $false; sync = 0; lang = 'und'; default = $true })
+            }
+            subtitles      = @()
+        })
+        Write-Host ('  job: {0}   (AVI H.264 con fotogramas B + keepOriginal: no se puede copiar sin perder)' -f $ahName)
+    }
+
+    # --- Caso aparte: audio COPIADO + subtitulos, 90 s: el multiplexado tiene que dejarlos bien entrelazados ---
+    # Con el audio copiado, audio y subtitulos salian de la MISMA entrada (el original) y ffmpeg, que
+    # sigue leyendo la que trae subtitulos por delante de las demas, escribia el audio lejos de su video:
+    # 157 s en 3 min (medido). Al saltar en el reproductor, sin sonido. Siempre por etapas (con el audio
+    # copiado la una-pasada no es elegible), tambien con -OnePass.
+    $ilName = 'entrelazado-audio-copia'
+    $ilSrc  = Join-Path $ctx.Original ("{0}.mkv" -f $ilName)
+    $ilOk   = New-SparseSubsInput -Path $ilSrc -Seconds 90
+    if ($ilOk) {
+        $ilInfo = Get-MediaInfo -Context $ctx -File $ilSrc
+        $ilProf = $prof.PSObject.Copy()
+        $ilProf.AudioEncoder = 'copy'
+        $ilJob = [ordered]@{
+            file           = $ilSrc
+            profile        = $ilProf
+            ffmpegVersion  = $ctx.FFmpegVersion
+            aacgainVersion = $ctx.AacGainVersion
+            video          = @{
+                skip   = ($prof.VideoEncoder -eq 'copy')
+                index  = 0
+                crop   = ''
+                resize = ''
+                anim   = $false
+                hdr    = $false
+            }
+            audio          = @{
+                skip  = $true
+                index = 1
+                is51  = $false
+                sync  = 0
+                lang  = 'spa'
+            }
+            subtitles      = @(Get-SubtitleStreams -Info $ilInfo | ForEach-Object { ConvertTo-SubSel $_ -Forced $false -Default $false })
+        }
+        Write-CvJob -Context $ctx -Name $ilName -Job $ilJob
+        Write-Host ('  job: {0}   (audio COPIADO + subtitulos, 90 s)' -f $ilName)
+    } else {
+        Write-Host '  [AVISO] no se pudo fabricar la entrada del entrelazado; ese caso se salta' -ForegroundColor Yellow
+    }
+
+    # --- Caso aparte: el audio EMPIEZA TARDE (8 s despues que el video) ---
+    # Por etapas el audio va a un temporal que conserva su inicio, pero el multiplexado lo mete como
+    # OTRA entrada y ffmpeg la pone a 0: la salida llevaba el audio 8 s ADELANTADO (caso real: 14,9 s en
+    # un 4K). Y 8 s queda fuera de lo que ffprobe sondea (5 s): le da start_time 0, que es la otra mitad
+    # del fallo (la deteccion; la cubre la bateria de caracteristicas). Aqui se mira la SALIDA: el primer
+    # sonido tiene que caer en el segundo 8, por la ruta que toque (etapas, o una pasada con -OnePass).
+    $lateName  = 'audio-empieza-tarde'
+    $lateDelay = 8.0
+    $lateSrc   = Join-Path $ctx.Original ("{0}.mkv" -f $lateName)
+    $lateOk    = $false
+    if ($Encoder -ne 'copy') {
+        & "$($ctx.FFmpeg)" -v quiet -y -f lavfi -t 14 -i 'testsrc2=size=640x360:rate=24' `
+            -itsoffset $lateDelay -f lavfi -t 6 -i 'sine=frequency=440:sample_rate=48000' `
+            -map 0:v -map 1:a -c:v libx264 -pix_fmt yuv420p -preset veryfast -c:a aac $lateSrc 2>&1 | Out-Null
+        $lateOk = Test-Path -LiteralPath $lateSrc
+    }
+    if ($lateOk) {
+        $lateJob = [ordered]@{
+            file           = $lateSrc
+            profile        = $prof
+            ffmpegVersion  = $ctx.FFmpegVersion
+            aacgainVersion = $ctx.AacGainVersion
+            video          = @{
+                skip   = $false
+                index  = 0
+                crop   = ''
+                resize = ''
+                anim   = $false
+                hdr    = $false
+            }
+            audio          = @{
+                skip   = $false
                 tracks = @(@{ index = 1; is51 = $false; sync = 0; lang = 'und'; default = $true })
             }
             subtitles      = @()
         }
-        Write-CvJob -Context $ctx -Name $keepName -Job $keepJob
-        Write-Host ('  job: {0}   (perfil casi sin perdida + keepOriginal)' -f $keepName)
-    } else {
-        Write-Host '  [AVISO] no se pudo fabricar la entrada de keepOriginal; ese caso se salta' -ForegroundColor Yellow
+        Write-CvJob -Context $ctx -Name $lateName -Job $lateJob
+        Write-Host ('  job: {0}   (audio que empieza {1} s tarde)' -f $lateName, $lateDelay)
+    } elseif ($Encoder -ne 'copy') {
+        Write-Host '  [AVISO] no se pudo fabricar la entrada del audio que empieza tarde; ese caso se salta' -ForegroundColor Yellow
     }
 
     # --- Ejecutar el Convert.ps1 REAL (entra como worker porque todo tiene job) ---
@@ -337,7 +608,9 @@ try {
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $tempRoot 'bin\Convert.ps1') 2>&1 |
         ForEach-Object {
             $t = "$_"
-            if ($t -match '\[(WORKER|GLOBAL|AUDIO|VIDEO|MULTIPLEX|SUB)\]' -or $t -match 'Error|ERROR') {
+            # Tambien los AVISOS: Write-CvLog los pinta como etiqueta ('AVISO - ...'), sin el [TAG], y
+            # sin esto la bateria no ensenaba ninguno (p. ej. el de copiar un AVI con fotogramas B).
+            if ($t -match '\[(WORKER|GLOBAL|AUDIO|VIDEO|MULTIPLEX|SUB)\]' -or $t -match 'Error|ERROR|AVISO|WARN') {
                 Write-Host ('   | ' + $t)
             }
         }
@@ -401,6 +674,10 @@ try {
             }
         }
 
+        # 5) bien ENTRELAZADO: ningun audio/subtitulo lejos de su video en el archivo (Get-InterleaveGap)
+        $gap = Get-InterleaveGap -File $out
+        if ($gap -gt $maxInterleaveGap) { $errs += ("entrelazado: audio/subs a {0:0.00} s de su video" -f $gap) }
+
         if ($errs.Count -eq 0) {
             $res = if ($vs.Count) { "{0} {1}x{2}" -f $vs[0].codec_name, $vs[0].width, $vs[0].height } else { '-' }
             $results += [pscustomobject]@{
@@ -434,11 +711,141 @@ try {
             $kvIn  = @($keepInfo.streams | Where-Object { $_.codec_type -eq 'video' })[0]
             $kvOut = @($ko.streams | Where-Object { $_.codec_type -eq 'video' })[0]
             if ($null -eq $kvOut -or [int]$kvOut.width -ne [int]$kvIn.width -or [int]$kvOut.height -ne [int]$kvIn.height) { $keepErrs += 'la resolucion de salida no coincide con la entrada' }
+            # 4) conserva el subtitulo y lo deja todo bien entrelazado (el cambio de video lo rompia)
+            if (@($ko.streams | Where-Object { $_.codec_type -eq 'subtitle' }).Count -ne 1) { $keepErrs += 'se perdio el subtitulo' }
+            $kGap = Get-InterleaveGap -File $keepOut
+            if ($kGap -gt $maxInterleaveGap) { $keepErrs += ("entrelazado: audio/subs a {0:0.00} s de su video" -f $kGap) }
         }
         $results += [pscustomobject]@{
-            Fixture = ("{0}.mp4 (recodificar no compensa)" -f $keepName)
+            Fixture = ("{0}.mkv (recodificar no compensa)" -f $keepName)
             Estado  = $(if ($keepErrs.Count -eq 0) { 'PASS' } else { 'FAIL' })
             Detalle = $(if ($keepErrs.Count -eq 0) { 'se quedo el video ORIGINAL y lo dejo marcado' } else { ($keepErrs -join '; ') })
+        }
+    }
+    # --- Y los del AVI: el Xvid copiado, IDENTICO; el H.264 con B, con lo recodificado ---
+    if ($axOk) {
+        $axOut  = Get-OutputPath $ctx $axName
+        $axErrs = @()
+        $axN    = 0
+        if (-not (Test-Path -LiteralPath $axOut)) {
+            $axErrs += 'no se genero la salida (la copia del video del AVI fallo)'
+        } else {
+            $axIn  = Get-FrameHashes -File $axSrc
+            $axSal = Get-FrameHashes -File $axOut
+            $axN   = $axSal.Count
+            if ($axSal.Count -ne $axIn.Count)                    { $axErrs += ("fotogramas: {0} en la salida, {1} en el AVI" -f $axSal.Count, $axIn.Count) }
+            elseif (($axSal -join ',') -ne ($axIn -join ',')) { $axErrs += 'la imagen no es la del AVI fotograma a fotograma' }
+            $axGap = Get-InterleaveGap -File $axOut
+            if ($axGap -gt $maxInterleaveGap) { $axErrs += ("entrelazado: audio a {0:0.00} s de su video" -f $axGap) }
+        }
+        $results += [pscustomobject]@{
+            Fixture = ("{0}.avi (copiar el video de un AVI)" -f $axName)
+            Estado  = $(if ($axErrs.Count -eq 0) { 'PASS' } else { 'FAIL' })
+            Detalle = $(if ($axErrs.Count -eq 0) { ("copia exacta: {0} fotogramas identicos" -f $axN) } else { ($axErrs -join '; ') })
+        }
+    }
+    if ($ahOk) {
+        $ahOut  = Get-OutputPath $ctx $ahName
+        $ahErrs = @()
+        if (-not (Test-Path -LiteralPath $ahOut)) {
+            $ahErrs += 'no se genero la salida'
+        } else {
+            $ahO = Get-MediaInfo -Context $ctx -File $ahOut
+            $ahEsOrig = ((Get-CvOutputVideoSource -Info $ahO) -eq 'original')
+            $ahIn  = Get-FrameHashes -File $ahSrc
+            $ahSal = Get-FrameHashes -File $ahOut
+            if ($BetaMkvmerge) {
+                # Con la beta SI se queda el original, y EXACTO (rehecho por mkvmerge).
+                if (-not $ahEsOrig) { $ahErrs += 'con la beta tenia que quedarse el video del AVI' }
+                elseif (($ahSal -join ',') -ne ($ahIn -join ',')) { $ahErrs += ("el video del AVI no salio exacto: {0} fotogramas de {1}" -f $ahSal.Count, $ahIn.Count) }
+            } else {
+                if ($ahEsOrig) { $ahErrs += 'se quedo el video del AVI (al copiarlo se pierden fotogramas)' }
+                # Lo recodificado NO PIERDE fotogramas (la copia perdia 1-2). Puede llevar alguno MAS: al
+                # decodificar un AVI con fotogramas B, ffmpeg pone el primero 2 fotogramas tarde (el retardo
+                # de los B) y, con el fps forzado, lo repite para rellenar desde el 0 (482 de 480, medido con
+                # una recodificacion sin perdida: el 0 tres veces, el resto todos y en orden). Ver ref-gotchas.
+                if ($ahSal.Count -lt $ahIn.Count) { $ahErrs += ("pierde fotogramas: {0} en la salida, {1} en el AVI" -f $ahSal.Count, $ahIn.Count) }
+            }
+        }
+        $results += [pscustomobject]@{
+            Fixture = ("{0}.avi (quedarse con el original, sin poder copiarlo)" -f $ahName)
+            Estado  = $(if ($ahErrs.Count -eq 0) { 'PASS' } else { 'FAIL' })
+            Detalle = $(if ($ahErrs.Count -gt 0) { ($ahErrs -join '; ') } elseif ($BetaMkvmerge) { 'BETA: se quedo el video del AVI, exacto (mkvmerge)' } else { 'se quedo lo recodificado, con todos sus fotogramas' })
+        }
+    }
+    if ($acOk) {
+        $acOut  = Get-OutputPath $ctx $acName
+        $acErrs = @()
+        $acDet  = ''
+        if (-not (Test-Path -LiteralPath $acOut)) {
+            $acErrs += 'no se genero la salida (la copia del video del AVI fallo)'
+        } else {
+            $acIn  = Get-FrameHashes -File $acSrc
+            $acSal = Get-FrameHashes -File $acOut
+            $acExacta = (($acSal -join ',') -eq ($acIn -join ','))
+            if ($BetaMkvmerge -and -not $acExacta) { $acErrs += ("con la beta tenia que salir exacta: {0} fotogramas de {1}" -f $acSal.Count, $acIn.Count) }
+            $acDet = $(if ($acExacta) { ("copia exacta: {0} fotogramas identicos{1}" -f $acSal.Count, $(if ($BetaMkvmerge) { ' (BETA mkvmerge)' } else { '' })) } else { ("sale, con su aviso: {0} fotogramas de {1} (sin la beta pierde)" -f $acSal.Count, $acIn.Count) })
+            $acGap = Get-InterleaveGap -File $acOut
+            if ($acGap -gt $maxInterleaveGap) { $acErrs += ("entrelazado: audio a {0:0.00} s de su video" -f $acGap) }
+        }
+        $results += [pscustomobject]@{
+            Fixture = ("{0}.avi (copiar un AVI H.264 con fotogramas B)" -f $acName)
+            Estado  = $(if ($acErrs.Count -eq 0) { 'PASS' } else { 'FAIL' })
+            Detalle = $(if ($acErrs.Count -eq 0) { $acDet } else { ($acErrs -join '; ') })
+        }
+    }
+
+    # --- Y el del audio copiado + subtitulos: bien entrelazado, con su audio y su subtitulo ---
+    if ($ilOk) {
+        $ilOut  = Get-OutputPath $ctx $ilName
+        $ilErrs = @()
+        $ilGap  = 0.0
+        if (-not (Test-Path -LiteralPath $ilOut)) {
+            $ilErrs += 'no se genero la salida'
+        } else {
+            $io2 = Get-MediaInfo -Context $ctx -File $ilOut
+            if (@($io2.streams | Where-Object { $_.codec_type -eq 'audio' }).Count -ne 1)    { $ilErrs += 'sin su pista de audio' }
+            if (@($io2.streams | Where-Object { $_.codec_type -eq 'subtitle' }).Count -ne 1) { $ilErrs += 'sin su subtitulo' }
+            $ilGap = Get-InterleaveGap -File $ilOut
+            if ($ilGap -gt $maxInterleaveGap) { $ilErrs += ("entrelazado: audio/subs a {0:0.00} s de su video" -f $ilGap) }
+        }
+        $results += [pscustomobject]@{
+            Fixture = ("{0}.mkv (audio copiado + subtitulos)" -f $ilName)
+            Estado  = $(if ($ilErrs.Count -eq 0) { 'PASS' } else { 'FAIL' })
+            Detalle = $(if ($ilErrs.Count -eq 0) { ("bien entrelazado: lo mas lejos, {0:0.00} s de su video" -f $ilGap) } else { ($ilErrs -join '; ') })
+        }
+    }
+
+    # --- Y el del audio que empieza tarde: el primer SONIDO de la salida, en el segundo $lateDelay ---
+    if ($lateOk) {
+        $lateOut  = Get-OutputPath $ctx $lateName
+        $lateErrs = @()
+        $lateAt   = $null
+        if (-not (Test-Path -LiteralPath $lateOut)) {
+            $lateErrs += 'no se genero la salida'
+        } else {
+            # Primer paquete de audio + el silencio con el que empiece (silencedetect): da igual que la pista
+            # empiece en 0 con silencio o en 8 s sin el, lo que cuenta es cuando SUENA.
+            $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+            $firstPts = "$(& "$($ctx.FFprobe)" -v error -select_streams a:0 -read_intervals '%+#1' -show_entries packet=pts_time -of csv=p=0 $lateOut 2>$null)".Trim()
+            $sd = @(& "$($ctx.FFmpeg)" -hide_banner -i $lateOut -map 0:a:0 -af 'silencedetect=n=-50dB:d=0.5' -f null - 2>&1 | ForEach-Object { "$_" })
+            $ErrorActionPreference = $old
+            $inv = [System.Globalization.CultureInfo]::InvariantCulture
+            $p0  = [double]::Parse($(if ($firstPts) { ($firstPts -split ',')[0] } else { '0' }), $inv)
+            $mS  = [regex]::Match(($sd -join "`n"), 'silence_start:\s*(-?[\d.]+)')
+            $mE  = [regex]::Match(($sd -join "`n"), 'silence_end:\s*(-?[\d.]+)')
+            $lateAt = $p0
+            if ($mS.Success -and $mE.Success -and [math]::Abs([double]::Parse($mS.Groups[1].Value, $inv) - $p0) -lt 0.1) {
+                $lateAt = [double]::Parse($mE.Groups[1].Value, $inv)
+            }
+            if ([math]::Abs($lateAt - $lateDelay) -gt 0.15) {
+                $lateErrs += ("el audio suena en el segundo {0:0.000} y deberia en el {1:0.000}" -f $lateAt, $lateDelay)
+            }
+        }
+        $results += [pscustomobject]@{
+            Fixture = ("{0}.mkv (audio {1} s tarde)" -f $lateName, $lateDelay)
+            Estado  = $(if ($lateErrs.Count -eq 0) { 'PASS' } else { 'FAIL' })
+            Detalle = $(if ($lateErrs.Count -eq 0) { ("el audio suena en el segundo {0:0.000}, en su sitio" -f $lateAt) } else { ($lateErrs -join '; ') })
         }
     }
 }

@@ -188,6 +188,8 @@ Assert-Eq 'promptTimeout/anamorphic def 10' 10 (Get-CvConfigDefaultValue 'behavi
 Assert-True 'help encode/video/anamorphic' ((Get-CvConfigHelp).Contains('encode/video/anamorphic'))
 Assert-Eq 'encode/audio/syncAdelay def true' $true (Get-CvConfigDefaultValue 'encode/audio/syncAdelay')
 Assert-True 'help encode/audio/syncAdelay'   ((Get-CvConfigHelp).Contains('encode/audio/syncAdelay'))
+Assert-Eq 'encode/audio/alignStart def true' $true (Get-CvConfigDefaultValue 'encode/audio/alignStart')
+Assert-True 'help encode/audio/alignStart'   ((Get-CvConfigHelp).Contains('encode/audio/alignStart'))
 Assert-Eq 'encode/video/auto/gpuOnly def false'  $false (Get-CvConfigDefaultValue 'encode/video/auto/gpuOnly')
 Assert-Eq 'encode/video/auto/maxCodec def vacio' ''     (Get-CvConfigDefaultValue 'encode/video/auto/maxCodec')
 Assert-True 'help encode/video/auto/gpuOnly'     ((Get-CvConfigHelp).Contains('encode/video/auto/gpuOnly'))
@@ -1495,10 +1497,12 @@ Write-Host "`nUna sola pasada (beta)" -ForegroundColor Cyan
 # elegibles: encode+encode, sincronia adelay, volumen loudnorm, sin HDR).
 function New-OpCtx {
     param([bool]$Beta = $true, [bool]$SyncAdelay = $true, [string]$Volume = 'loudnorm', [string]$Tonemap = 'off',
-          [string]$DownmixMode = 'default', [bool]$BetaDownmix = $false, $Attachments = $null)
+          [string]$DownmixMode = 'default', [bool]$BetaDownmix = $false, $Attachments = $null,
+          [bool]$AlignStart = $true)
     [pscustomobject]@{
         OnePass        = $Beta
         SyncAdelay     = $SyncAdelay
+        AudioAlignStart = $AlignStart
         VolumeMethod   = $Volume
         TonemapHdr     = $Tonemap
         Threads        = 4
@@ -1563,7 +1567,7 @@ Assert-True 'OnePassArgs salida matroska'  (($opArgs -contains 'matroska') -and 
 # GOLDEN (red de seguridad del refactor a fuente unica): filter_complex EXACTO del job canonico
 # (vídeo scale=1920:-2 + audio adelay 5.1s -> loudnorm). Cualquier deriva lo rompe.
 $opFcIdx = [array]::IndexOf([object[]]$opArgs, '-filter_complex')
-Assert-Eq 'OnePass filter_complex EXACTO' '[0:0]scale=1920:-2[v];[0:1]adelay=5100:all=1,loudnorm=I=-16:TP=-1.5:LRA=11[a0]' $opArgs[$opFcIdx + 1]
+Assert-Eq 'OnePass filter_complex EXACTO' '[0:0]scale=1920:-2[v];[0:1]aresample=async=1:first_pts=0,adelay=5100:all=1,loudnorm=I=-16:TP=-1.5:LRA=11[a0]' $opArgs[$opFcIdx + 1]
 # Resolve-CvRenderSpec (job -> decisiones estructuradas; lo consume el emisor de una pasada)
 $spec = Resolve-CvRenderSpec -Context (New-OpCtx) -Prof $opProf -Job $opJob -Info $opInfo
 Assert-Eq 'spec video srcpad'   '0:0'          $spec.Video.SrcPad
@@ -1590,7 +1594,7 @@ $goM = Get-CvOnePassArgs -Context (New-OpCtx) -Prof $opProf -File 'X:\in.mkv' -O
         [pscustomobject]@{ index=0; codec_type='video'; codec_name='h264' }
         [pscustomobject]@{ index=1; codec_type='audio'; codec_name='ac3'; channels=6 }
         [pscustomobject]@{ index=2; codec_type='audio'; codec_name='aac'; channels=2 }) })
-Assert-Eq 'GOLDEN multipista fc' '[0:1]loudnorm=I=-16:TP=-1.5:LRA=11[a0];[0:2]adelay=500:all=1,loudnorm=I=-16:TP=-1.5:LRA=11[a1]' (Get-OpFc $goM)
+Assert-Eq 'GOLDEN multipista fc' '[0:1]aresample=async=1:first_pts=0,loudnorm=I=-16:TP=-1.5:LRA=11[a0];[0:2]aresample=async=1:first_pts=0,adelay=500:all=1,loudnorm=I=-16:TP=-1.5:LRA=11[a1]' (Get-OpFc $goM)
 Assert-True 'GOLDEN multipista acodec' (($goM -join ' ') -match ([regex]::Escape('-ac:a:0 2 -ar:a:0 44100 -b:a:0 192k -ac:a:1 2 -ar:a:1 44100 -b:a:1 192k')))
 # Downmix dialogue (beta on): la rama de la pista 5.1 lleva el pan de voz reforzada antes del loudnorm.
 $goD = Get-CvOnePassArgs -Context (New-OpCtx -DownmixMode 'dialogue' -BetaDownmix $true) -Prof $opProf -File 'X:\in.mkv' -Out 'X:\out.mkv' -Job ([pscustomobject]@{
@@ -1599,7 +1603,7 @@ $goD = Get-CvOnePassArgs -Context (New-OpCtx -DownmixMode 'dialogue' -BetaDownmi
     subtitles = @() }) -Info ([pscustomobject]@{ streams=@(
         [pscustomobject]@{ index=0; codec_type='video'; codec_name='h264' }
         [pscustomobject]@{ index=1; codec_type='audio'; codec_name='ac3'; channels=6 }) })
-Assert-Eq 'GOLDEN downmix dialogue fc' '[0:1]pan=stereo|c0=0.5*c2+0.35*c0+0.15*c4|c1=0.5*c2+0.35*c1+0.15*c5,loudnorm=I=-16:TP=-1.5:LRA=11[a0]' (Get-OpFc $goD)
+Assert-Eq 'GOLDEN downmix dialogue fc' '[0:1]aresample=async=1:first_pts=0,pan=stereo|c0=0.5*c2+0.35*c0+0.15*c4|c1=0.5*c2+0.35*c1+0.15*c5,loudnorm=I=-16:TP=-1.5:LRA=11[a0]' (Get-OpFc $goD)
 # Subtitulos (forzado+completo) + adjunto (fuente): mapeo exacto en el comando de una pasada.
 $goS = Get-CvOnePassArgs -Context (New-OpCtx -Attachments ([pscustomobject]@{ Keep=$true; Fonts=$true; Covers=$false; Other=$false })) -Prof $opProf -File 'X:\in.mkv' -Out 'X:\out.mkv' -Job ([pscustomobject]@{
     video     = [pscustomobject]@{ skip=$false; index=0; crop=''; resize=''; anim=$false; hdr=$false }
@@ -1618,11 +1622,17 @@ Assert-True 'GOLDEN adjuntos -> -c:t copy' (($goS -join ' ') -match '-c:t copy')
 # Peak en una pasada: VolumeFilters por pista (resueltos en runtime). Con ganancia -> volume=XdB;
 # ganancia 0 pero con sync -> solo adelay; ganancia 0 sin sync/downmix -> 'anull' (conserva [aN]).
 $goPk = Get-CvOnePassArgs -Context (New-OpCtx -Volume 'peak') -Prof $opProf -File 'X:\in.mkv' -Out 'X:\out.mkv' -VolumeFilters @('volume=3dB:precision=fixed') -Job $opJob -Info $opInfo
-Assert-Eq 'GOLDEN peak fc (gain)' '[0:0]scale=1920:-2[v];[0:1]adelay=5100:all=1,volume=3dB:precision=fixed[a0]' (Get-OpFc $goPk)
+Assert-Eq 'GOLDEN peak fc (gain)' '[0:0]scale=1920:-2[v];[0:1]aresample=async=1:first_pts=0,adelay=5100:all=1,volume=3dB:precision=fixed[a0]' (Get-OpFc $goPk)
 $goPk0 = Get-CvOnePassArgs -Context (New-OpCtx -Volume 'peak') -Prof $opProf -File 'X:\in.mkv' -Out 'X:\out.mkv' -VolumeFilters @('') -Job $opJob -Info $opInfo
-Assert-Eq 'GOLDEN peak fc (gain 0, con sync)' '[0:0]scale=1920:-2[v];[0:1]adelay=5100:all=1[a0]' (Get-OpFc $goPk0)
-# ganancia 0 + sin sync + sin downmix -> anull
-$goPkNull = Get-CvOnePassArgs -Context (New-OpCtx -Volume 'peak') -Prof $opProf -File 'X:\in.mkv' -Out 'X:\out.mkv' -VolumeFilters @('') -Info $opInfo -Job ([pscustomobject]@{
+Assert-Eq 'GOLDEN peak fc (gain 0, con sync)' '[0:0]scale=1920:-2[v];[0:1]aresample=async=1:first_pts=0,adelay=5100:all=1[a0]' (Get-OpFc $goPk0)
+# ganancia 0 + sin sync + sin downmix -> solo el alineado del inicio; y con el apagado, anull
+$goPkJob = [pscustomobject]@{
+    video     = [pscustomobject]@{ skip=$false; index=0; crop=''; resize=''; anim=$false; hdr=$false }
+    audio     = [pscustomobject]@{ skip=$false; tracks=@([pscustomobject]@{ index=1; is51=$false; sync=0; lang='spa'; default=$true }) }
+    subtitles = @() }
+$goPkAl = Get-CvOnePassArgs -Context (New-OpCtx -Volume 'peak') -Prof $opProf -File 'X:\in.mkv' -Out 'X:\out.mkv' -VolumeFilters @('') -Info $opInfo -Job $goPkJob
+Assert-Eq 'GOLDEN peak fc (solo alineado)' '[0:1]aresample=async=1:first_pts=0[a0]' (Get-OpFc $goPkAl)
+$goPkNull = Get-CvOnePassArgs -Context (New-OpCtx -Volume 'peak' -AlignStart $false) -Prof $opProf -File 'X:\in.mkv' -Out 'X:\out.mkv' -VolumeFilters @('') -Info $opInfo -Job ([pscustomobject]@{
     video     = [pscustomobject]@{ skip=$false; index=0; crop=''; resize=''; anim=$false; hdr=$false }
     audio     = [pscustomobject]@{ skip=$false; tracks=@([pscustomobject]@{ index=1; is51=$false; sync=0; lang='spa'; default=$true }) }
     subtitles = @() })
@@ -1780,11 +1790,25 @@ $acNoDmx = Get-CvAudioFilterChain -SyncFilter 'adelay=5000:all=1' -VolumeFilter 
 Assert-Eq 'audiochain sin downmix' 'adelay=5000:all=1,loudnorm=X' ($acNoDmx -join ',')
 $acEmpty = Get-CvAudioFilterChain
 Assert-Eq 'audiochain vacio -> 0' 0 ($acEmpty.Count)
+# El alineado del inicio va PRIMERO (el silencio que le faltaba al origen; el adelay se suma despues).
+$acAlign = Get-CvAudioFilterChain -AlignFilter 'ALIGN' -SyncFilter 'adelay=5000:all=1' -DownmixPan 'PAN' -VolumeFilter 'loudnorm=X'
+Assert-Eq 'audiochain alineado primero' 'ALIGN,adelay=5000:all=1,PAN,loudnorm=X' ($acAlign -join ',')
+# Get-CvAudioAlignFilter: encode.audio.alignStart encendido = aresample que empieza en 0; apagado o sin
+# contexto, nada.
+Assert-Eq 'alinear: encendido'  'aresample=async=1:first_pts=0' (Get-CvAudioAlignFilter ([pscustomobject]@{ AudioAlignStart = $true }))
+Assert-Eq 'alinear: apagado'    '' (Get-CvAudioAlignFilter ([pscustomobject]@{ AudioAlignStart = $false }))
+Assert-Eq 'alinear: sin clave'  '' (Get-CvAudioAlignFilter ([pscustomobject]@{ Threads = 4 }))
+Assert-Eq 'alinear: sin ctx'    '' (Get-CvAudioAlignFilter $null)
 # GOLDEN Get-CvAudioEncodeArgs (emisor puro del encode de audio)
 $aeCtx = [pscustomobject]@{ Threads=4; AacCoder='twoloop'; TestLimit=0 }
 $aeChain = Get-CvAudioFilterChain -SyncFilter 'adelay=5000:all=1' -VolumeFilter 'loudnorm=I=-16:TP=-1.5:LRA=11'
 $aeFilt = Get-CvAudioEncodeArgs -Context $aeCtx -Codec 'aac' -Channels 2 -Ar 44100 -Bitrate '192k' -SourceInput @('-i','in.mkv') -MapPre @('-map','0:1','-vn','-sn','-map_chapters','-1') -ALabel '0:1' -ChainParts $aeChain -FromWav $false -OutFile 'a0.m4a'
 Assert-Eq 'GOLDEN audio-encode filtro' '-hide_banner -y -threads 4 -i in.mkv -filter_complex [0:1]adelay=5000:all=1,loudnorm=I=-16:TP=-1.5:LRA=11[a] -map [a] -c:a aac -aac_coder twoloop -ac 2 -ar 44100 -b:a 192k a0.m4a' ($aeFilt -join ' ')
+# Con el alineado del inicio (de fabrica): la pista arranca en 0 con silencio y no depende de que el
+# multiplexado conserve su inicio (no lo hace: pone cada entrada a 0).
+$aeAlign = Get-CvAudioFilterChain -AlignFilter (Get-CvAudioAlignFilter ([pscustomobject]@{ AudioAlignStart = $true })) -VolumeFilter 'loudnorm=I=-16:TP=-1.5:LRA=11'
+$aeAl = Get-CvAudioEncodeArgs -Context $aeCtx -Codec 'aac' -Channels 2 -Ar 44100 -Bitrate '192k' -SourceInput @('-i','in.mkv') -MapPre @('-map','0:1','-vn','-sn','-map_chapters','-1') -ALabel '0:1' -ChainParts $aeAlign -FromWav $false -OutFile 'a0.m4a'
+Assert-Eq 'GOLDEN audio-encode alineado' '-hide_banner -y -threads 4 -i in.mkv -filter_complex [0:1]aresample=async=1:first_pts=0,loudnorm=I=-16:TP=-1.5:LRA=11[a] -map [a] -c:a aac -aac_coder twoloop -ac 2 -ar 44100 -b:a 192k a0.m4a' ($aeAl -join ' ')
 # sin filtro (mapeo directo) + flac sin bitrate
 $aeDir = Get-CvAudioEncodeArgs -Context $aeCtx -Codec 'flac' -Channels 6 -Ar 48000 -Bitrate '' -SourceInput @('-i','in.mkv') -MapPre @('-map','0:2','-vn','-sn','-map_chapters','-1') -ALabel '0:2' -ChainParts @() -FromWav $false -OutFile 'a0.mka'
 Assert-Eq 'GOLDEN audio-encode directo' '-hide_banner -y -threads 4 -i in.mkv -map 0:2 -vn -sn -map_chapters -1 -c:a flac -ac 6 -ar 48000 a0.mka' ($aeDir -join ' ')
@@ -1935,6 +1959,25 @@ $muxSilentStr = ((Get-CvMultiplexArgs -Context $muxCtx -Info $muxInfo -Plan $mux
 Assert-Eq 'GOLDEN multiplex mudo sin -map a:0'      $false ($muxSilentStr -match '-map 1:a:0')
 Assert-Eq 'GOLDEN multiplex mudo sin map_metadata a' $false ($muxSilentStr -match '-map_metadata:s:a:0')
 Assert-True 'GOLDEN multiplex mudo mapea video'      ($muxSilentStr -match '-map 0:v:0')
+# Audio COPIADO del original + subtitulos: los subs NO salen de la misma entrada que el audio (OrigInput),
+# sino de una propia (el original otra vez). En la misma, ffmpeg escribia el audio lejos de su video
+# (medido: hasta 157 s en 3 min) y al saltar el reproductor se quedaba mudo.
+$muxPlanCopySubs = [pscustomobject]@{ File='X:\in.mkv'; Out='X:\out.mkv'; VideoSrc='X:\proc\v.mkv'; Vmap='0:v:0'
+    TempAudio=@(); CopyAudio=@([pscustomobject]@{ Index=1; Lang='spa'; Default=$true }); LegacyCopy=$false
+    Subs=@([pscustomobject]@{ Index=3; Lang='spa'; Forced=$false; Default=$true }); KeepAtt=@()
+    OrigInput=1; ChapInput=1; NeedOrig=$true; HasSubs=$true; HasOrigAudio=$true }
+$muxCopySubsStr = ((Get-CvMultiplexArgs -Context $muxCtx -Info $muxInfo -Plan $muxPlanCopySubs) -join ' ')
+Assert-True 'Multiplex copia+subs: el original entra dos veces' ($muxCopySubsStr -match ([regex]::Escape('-i X:\proc\v.mkv -i X:\in.mkv -i X:\in.mkv -map_metadata')))
+Assert-True 'Multiplex copia+subs: el audio, del 1'              ($muxCopySubsStr -match ([regex]::Escape('-map 1:1?')))
+Assert-True 'Multiplex copia+subs: los subs, de su entrada (2)'  ($muxCopySubsStr -match ([regex]::Escape('-map 2:3?')))
+# Un subtitulo RESCATADO (fichero externo) va detras de esa entrada extra.
+$muxPlanCopyRes = $muxPlanCopySubs.PSObject.Copy()
+$muxPlanCopyRes.Subs = @([pscustomobject]@{ Index=3; Lang='spa'; Forced=$false; Default=$true }, [pscustomobject]@{ Index=5; File='X:\r.vtt'; Lang='spa'; Forced=$false; Default=$false; ToSrt=$true })
+$muxCopyResStr = ((Get-CvMultiplexArgs -Context $muxCtx -Info $muxInfo -Plan $muxPlanCopyRes) -join ' ')
+Assert-True 'Multiplex copia+subs: el rescatado, en la 3'        ($muxCopyResStr -match ([regex]::Escape('-i X:\in.mkv -i X:\in.mkv -i X:\r.vtt')) -and $muxCopyResStr -match ([regex]::Escape('-map 3:0?')))
+# Sin subtitulos, o con el audio recodificado (temporal aparte), no hace falta la entrada extra.
+Assert-Eq   'Multiplex copia sin subs: el original una vez' 1 ([regex]::Matches($muxEncCopyStr, [regex]::Escape('-i X:\in.mkv')).Count)
+Assert-Eq   'Multiplex recodificado+subs: el original una vez' 1 ([regex]::Matches(((Get-CvMultiplexArgs -Context $muxCtx -Info $muxInfo -Plan $muxPlan) -join ' '), [regex]::Escape('-i X:\in.mkv')).Count)
 # ================================================================================================
 Write-Host "`nRecodificar que engorda: quedarse con el video ORIGINAL" -ForegroundColor Cyan
 # Config: de serie NO se toca nada (es una opcion), y el 1.00 dice "solo si sale mas grande".
@@ -2048,12 +2091,65 @@ $kpCtx1 = [pscustomobject]@{ OnePass = $true; SyncAdelay = $true; VolumeMethod =
 $kpJob1 = [pscustomobject]@{ video = [pscustomobject]@{ skip = $false; hdr = $false; keepOriginal = $true }; audio = [pscustomobject]@{ skip = $false } }
 Assert-True 'Una pasada: vale con keepOriginal' ([bool](Test-CvOnePassEligible -Context $kpCtx1 -Job $kpJob1 -Prof ([pscustomobject]@{ AudioCodec = 'aac' })).Ok)
 # El cambiazo: el video sale del ORIGINAL (input 1) y todo lo demas de la salida ya hecha (input 0),
-# copiando (no se recodifica nada) y dejando la marca.
+# copiando (no se recodifica nada) y dejando la marca. Los SUBTITULOS, de la salida ya hecha pero por
+# su PROPIA entrada (la 2): en la misma que el audio, ffmpeg escribia el audio lejos de su video y al
+# saltar el reproductor se quedaba mudo (medido en una pelicula: hasta 2,8 GB).
 $swCtx = [pscustomobject]@{ Threads = 4 }
 # OJO: devuelve ',$a' (como los demas emisores), asi que NO se envuelve en @() al leerlo.
 $swArgs = (Get-CvVideoSwapArgs -Context $swCtx -OutFile 'X:\out.mkv' -SrcFile 'X:\in.mkv' -TmpFile 'X:\tmp.mkv' -VideoIndex 2)
-Assert-Eq 'GOLDEN cambiazo de video' '-hide_banner -y -threads 4 -i X:\out.mkv -i X:\in.mkv -map 1:2 -map 0:a? -map 0:s? -map 0:t? -map_metadata 0 -map_chapters 0 -metadata:s:v title= -metadata:s:v language=und -metadata CV_VIDEO=original -c copy -f matroska X:\tmp.mkv' ($swArgs -join ' ')
+Assert-Eq 'GOLDEN cambiazo de video' '-hide_banner -y -threads 4 -i X:\out.mkv -i X:\in.mkv -i X:\out.mkv -map 1:2 -map 0:a? -map 2:s? -map 0:t? -map_metadata 0 -map_chapters 0 -metadata:s:v title= -metadata:s:v language=und -metadata CV_VIDEO=original -c copy -f matroska X:\tmp.mkv' ($swArgs -join ' ')
 Assert-True 'Cambiazo: sin indice, la primera de video' (((Get-CvVideoSwapArgs -Context $swCtx -OutFile 'X:\out.mkv' -SrcFile 'X:\in.mkv' -TmpFile 'X:\tmp.mkv') -join ' ') -match ([regex]::Escape('-map 1:v:0')))
+# ---- Copiar el video de una fuente SIN pts (AVI) ----
+# El AVI no guarda el instante en que se MUESTRA cada fotograma (pts) y el MKV no admite un paquete
+# sin el: copiarlo fallaba entero. Se rellenan con -fflags +genpts, que es exacto en Xvid/DivX y PIERDE
+# fotogramas con H.264/HEVC con fotogramas B (medido: 2 de 901); ahi se evita copiar.
+Assert-True 'Copia: AVI en la lista de serie'            (@((Get-CvConfigDefaults).encode.video.copyGenPtsFormats) -contains 'avi')
+Assert-True 'Copia: H.264 y HEVC, los que pierden'       ((@((Get-CvConfigDefaults).encode.video.copyLossyCodecs) -contains 'h264') -and (@((Get-CvConfigDefaults).encode.video.copyLossyCodecs) -contains 'hevc'))
+Assert-True 'Copia: con su ayuda'                        ((Get-CvConfigHelp).Contains('encode/video/copyGenPtsFormats') -and (Get-CvConfigHelp).Contains('encode/video/copyLossyCodecs'))
+$cpCtx = [pscustomobject]@{ CopyGenPtsFormats = @('avi'); CopyLossyCodecs = @('h264', 'hevc') }
+function New-CpInfo([string]$Fmt, [string]$Codec, [int]$Bf) {
+    [pscustomobject]@{ format = [pscustomobject]@{ format_name = $Fmt }; streams = @([pscustomobject]@{ index = 0; codec_type = 'video'; codec_name = $Codec; has_b_frames = $Bf }) }
+}
+$cpA = Resolve-CvVideoCopySource -Context $cpCtx -Info (New-CpInfo 'avi' 'h264' 2)
+Assert-True 'Copia: AVI H.264 con B -> rellenar, y pierde' ($cpA.GenPts -and $cpA.Lossy)
+$cpX = Resolve-CvVideoCopySource -Context $cpCtx -Info (New-CpInfo 'avi' 'mpeg4' 1)
+Assert-True 'Copia: AVI Xvid -> rellenar, y NO pierde'     ($cpX.GenPts -and -not $cpX.Lossy)
+$cpN = Resolve-CvVideoCopySource -Context $cpCtx -Info (New-CpInfo 'avi' 'h264' 0)
+Assert-True 'Copia: AVI H.264 sin B -> no pierde'          ($cpN.GenPts -and -not $cpN.Lossy)
+$cpM = Resolve-CvVideoCopySource -Context $cpCtx -Info (New-CpInfo 'matroska,webm' 'h264' 2)
+Assert-True 'Copia: MKV -> nada'                           (-not $cpM.GenPts -and -not $cpM.Lossy)
+Assert-True 'Copia: sin info -> nada'                      (-not (Resolve-CvVideoCopySource -Context $cpCtx -Info $null).GenPts)
+# BETA test.betaMkvmergeAvi: esa copia con perdida, exacta pasandola por mkvmerge. Apagada de serie, y
+# mkvmerge.exe es un fichero OPCIONAL de mkvtoolnix: no cuenta para darla por instalada (si contara,
+# todas las instalaciones de antes se volverian a descargar solas, con la beta apagada o no).
+Assert-Eq   'Beta mkvmerge: apagada de serie'          $false (Get-CvConfigDefaultValue 'test/betaMkvmergeAvi')
+Assert-True 'Beta mkvmerge: con su ayuda'               ((Get-CvConfigHelp).Contains('test/betaMkvmergeAvi'))
+$mkvDl = (Get-CvConfigDefaults).downloads.mkvtoolnix
+Assert-True 'Beta mkvmerge: mkvmerge.exe es opcional'   (@($mkvDl.optionalFiles) -contains 'mkvmerge.exe')
+Assert-Eq   'Beta mkvmerge: y no cuenta para instalada' $false (@($mkvDl.files) -contains 'mkvmerge.exe')
+$cpBeta = [pscustomobject]@{ CopyGenPtsFormats = @('avi'); CopyLossyCodecs = @('h264', 'hevc'); BetaMkvmergeAvi = $true }
+Assert-True 'Beta mkvmerge: AVI H.264 con B -> mkvmerge' ([bool](Resolve-CvVideoCopySource -Context $cpBeta -Info (New-CpInfo 'avi' 'h264' 2)).Mkvmerge)
+Assert-Eq   'Beta mkvmerge: Xvid no lo necesita'        $false ([bool](Resolve-CvVideoCopySource -Context $cpBeta -Info (New-CpInfo 'avi' 'mpeg4' 1)).Mkvmerge)
+Assert-Eq   'Beta mkvmerge: sin la beta, no'            $false ([bool]$cpA.Mkvmerge)
+Assert-Eq   'GOLDEN mkvmerge solo video' '-q -o X:\proc\p_vsrc.mkv --no-audio --no-subtitles --no-chapters --no-attachments --no-global-tags --no-track-tags X:\in.avi' ((Get-CvMkvmergeVideoArgs -Src 'X:\in.avi' -Out 'X:\proc\p_vsrc.mkv') -join ' ')
+# Quedarse con el original: nunca si copiarlo perderia fotogramas (aunque engorde); si la imagen
+# cambia, ese sigue siendo el motivo.
+$kpL = Get-CvVideoKeepPlan -EncodedBytes 2000 -OriginalBytes 1000 -Enabled $true -Untouched $true -CopyLossy $true
+Assert-Eq   'Quedarse: copia con perdida -> lo recodificado' $false ([bool]$kpL.UseOriginal)
+Assert-Eq   'Quedarse: y dice por que'                        (Get-CvText -Key 'vd.keep.copia') "$($kpL.Reason)"
+Assert-Eq   'Quedarse: imagen tocada manda'                   (Get-CvText -Key 'vd.keep.imagen') "$((Get-CvVideoKeepPlan -EncodedBytes 2000 -OriginalBytes 1000 -Enabled $true -Untouched $false -CopyLossy $true).Reason)"
+Assert-Eq   'Quedarse: sin perdida, como siempre'             $true ([bool](Get-CvVideoKeepPlan -EncodedBytes 2000 -OriginalBytes 1000 -Enabled $true -Untouched $true -CopyLossy $false).UseOriginal)
+# Los emisores: -fflags +genpts delante de CADA entrada del AVI, nunca de un temporal propio.
+$swG = (Get-CvVideoSwapArgs -Context $swCtx -OutFile 'X:\out.mkv' -SrcFile 'X:\in.avi' -TmpFile 'X:\tmp.mkv' -VideoIndex 0 -GenPts $true)
+Assert-True 'Cambiazo AVI: genpts en la entrada del original' (($swG -join ' ') -match ([regex]::Escape('-i X:\out.mkv -fflags +genpts -i X:\in.avi -i X:\out.mkv')))
+$muxPlanAvi = [pscustomobject]@{ File='X:\in.avi'; Out='X:\out.mkv'; VideoSrc='X:\in.avi'; Vmap='0:0'
+    TempAudio=@([pscustomobject]@{ File='X:\proc\a0.m4a'; Index=1; Lang='spa'; Default=$true }); CopyAudio=@(); LegacyCopy=$false
+    Subs=@(); KeepAtt=@(); OrigInput=2; ChapInput=0; NeedOrig=$true; HasSubs=$false; HasOrigAudio=$true; GenPts=$true }
+$muxAviStr = ((Get-CvMultiplexArgs -Context $muxCtx -Info $muxInfo -Plan $muxPlanAvi) -join ' ')
+Assert-True 'Multiplex AVI: genpts en el video copiado'   ($muxAviStr -match ([regex]::Escape('-threads 4 -fflags +genpts -i X:\in.avi -i X:\proc\a0.m4a')))
+Assert-Eq   'Multiplex AVI: y en el original'             2 ([regex]::Matches($muxAviStr, [regex]::Escape('-fflags +genpts -i X:\in.avi')).Count)
+$muxPlanAviEnc = $muxPlanAvi.PSObject.Copy(); $muxPlanAviEnc.VideoSrc = 'X:\proc\v.mkv'
+Assert-True 'Multiplex AVI recodificado: el temporal sin genpts' (((Get-CvMultiplexArgs -Context $muxCtx -Info $muxInfo -Plan $muxPlanAviEnc) -join ' ') -match ([regex]::Escape('-threads 4 -i X:\proc\v.mkv')))
 
 
 # ================================================================================================
@@ -3486,6 +3582,10 @@ Assert-Eq   'Retardo: de ffprobe'                        0.476 (Get-CvAudioStart
 Assert-Eq   'Retardo: sin start_time, se mide'           $null (Get-CvAudioStartOffset -Info ([pscustomobject]@{ format = [pscustomobject]@{ start_time = 'N/A' }; streams = @([pscustomobject]@{ index = 1 }) }) -Index 1)
 $rlNeg = [pscustomobject]@{ format = [pscustomobject]@{ start_time = '0.020000' }; streams = @([pscustomobject]@{ index = 1; start_time = '0.000000' }) }
 Assert-Eq   'Retardo: antes que el archivo, 0'           0.0 (Get-CvAudioStartOffset -Info $rlNeg -Index 1)
+# IGUAL al del archivo no es un dato: ffprobe se lo copia a la pista que no llego a ver al sondear (un
+# audio que empezaba en 14,9 s en un 4K salia con start_time 0). Entonces se mide.
+$rlIgual = [pscustomobject]@{ format = [pscustomobject]@{ start_time = '0.000000' }; streams = @([pscustomobject]@{ index = 1; start_time = '0.000000' }) }
+Assert-Eq   'Retardo: igual al archivo, se mide'         $null (Get-CvAudioStartOffset -Info $rlIgual -Index 1)
 # Las lineas de TODAS las pistas de subtitulo en una lectura.
 $rlMapa = ConvertTo-CvCueCountMap "2,9`r`n3,N/A`r`nbasura`r`n5,7"
 Assert-Eq   'Cues de golpe: tres pistas'                 '2=9|3=0|5=7' ((@($rlMapa.Keys | Sort-Object) | ForEach-Object { "$_=$($rlMapa[$_])" }) -join '|')

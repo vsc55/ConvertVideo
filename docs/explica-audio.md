@@ -100,16 +100,15 @@ Algunos contenedores traen la pista de audio con un **desfase inicial**: su prim
 
 El conflicto aparece **solo si la ruta de procesado PIERDE ese timestamp**. La solución es **anteponer `d` segundos de silencio** a la pista, para que vuelva a empezar en `d` y quede alineada.
 
-> **Importante — hoy eso solo pasa en el modo WAV clásico.** Medido con `ffprobe`/`silencedetect` (ffmpeg 7.1.1):
+> **Importante — el offset se convierte en silencio en la propia cadena de audio.** La cadena empieza con `aresample=async=1:first_pts=0` (`Get-CvAudioAlignFilter`, clave `encode.audio.alignStart`, `true` de serie): la pista recodificada **empieza en el 0 del archivo** con `d` s de silencio delante. Medido sobre la **salida** con `ffprobe` (ffmpeg 7.1.1):
 >
-> | Ruta | ¿Conserva el offset? | ¿Compensar? |
+> | Ruta | Sin el alineado | Con el alineado (de serie) |
 > |---|---|---|
-> | Una-pasada (`filter_complex`) | **Sí** | **No** |
-> | Etapas · temporal `.m4a` | **Sí** | **No** |
-> | Etapas · temporal `.mka` | **Sí** | **No** |
-> | Etapas · **WAV clásico** (`encode.audio.syncAdelay = false`) | **No** (el WAV no guarda marcas de tiempo) | **Sí** |
+> | Una-pasada (`filter_complex`, una sola entrada) | Conserva el offset | Silencio `0..d` → bien |
+> | Etapas · temporal `.m4a` / `.mka` → multiplexado | **Lo pierde al unir pistas**: el temporal empieza en `d`, pero el multiplexado lo mete como otra entrada con `-c copy` y ffmpeg pone **cada entrada a 0** → audio `d` s **adelantado** | Silencio `0..d` dentro del temporal → bien |
+> | Etapas · **WAV clásico** (`encode.audio.syncAdelay = false`) | Lo pierde (el WAV no guarda marcas de tiempo) | Lo pierde igual: hay que compensarlo con `sync = d` |
 >
-> Por eso la compensación **solo se aplica con `syncAdelay = false`**. Con `syncAdelay = true` (por defecto, y obligatorio en una-pasada) ffmpeg ya conserva el offset: añadir el silencio lo **duplicaría** y dejaría el audio `d` s **tarde** en la salida —una desincronía **real**, con la fuente correcta—.
+> Por eso la compensación a mano **solo se aplica con `syncAdelay = false`**. Con `syncAdelay = true` el alineado ya pone ese silencio: añadirlo otra vez lo **duplicaría** y dejaría el audio `d` s **tarde**. Ojo: el temporal por etapas **sí** conserva el offset, y durante un tiempo se dio por bueno mirando solo el temporal; la que lo perdía era la unión de pistas (caso real: 14,9 s en un 4K HDR, que va siempre por etapas). Verificar **siempre en la salida**.
 
 Ojo al mecanismo: compensar **AÑADE silencio** (`adelay` / `aevalsrc`+`concat`); **no mueve** los timestamps. Por eso se **suma** al `start_time` en vez de sustituirlo:
 
@@ -129,7 +128,7 @@ Ojo al mecanismo: compensar **AÑADE silencio** (`adelay` / `aevalsrc`+`concat`)
 
 ### Detección (fase PREPARAR)
 
-`Get-AudioInitDelay` ([Audio.psm1](../lib/Audio.psm1)) decodifica **un solo frame** de la pista elegida y lee su `pts_time`:
+`Get-AudioInitDelay` ([Audio.psm1](../lib/Audio.psm1)) toma el `start_time` de ffprobe (el de la pista menos el del archivo) **solo si es distinto del del archivo**. Si es igual, puede ser un relleno: ffprobe solo sondea el principio (5 MB / 5 s; en un 4K, menos de un segundo) y a la pista cuyo primer paquete cae más allá le **copia** el `start_time` del archivo. Un audio que empezaba en 14,9 s salía con `start_time = 0`. En ese caso, igual que sin dato, se decodifica **un solo frame** de la pista y se lee su `pts_time`:
 
 ```
 ffmpeg -hide_banner -i <file> -map 0:<i> -af ashowinfo -f alaw -frames:a 1 -y NUL
@@ -137,7 +136,7 @@ ffmpeg -hide_banner -i <file> -map 0:<i> -af ashowinfo -f alaw -frames:a 1 -y NU
 
 Si `pts_time = d > 0`, el comportamiento depende del modo de sincronía (ver la tabla de arriba):
 
-- **`syncAdelay = true`** (por defecto, y siempre en una-pasada): **no se compensa** y **no se pregunta** — ffmpeg ya conserva el offset. Solo se informa: `[SYNC] - El audio empieza d s más tarde que el vídeo: offset ya conservado por ffmpeg, no se compensa.` → `sync = 0`.
+- **`syncAdelay = true`** (por defecto, y siempre en una-pasada): **no se compensa** y **no se pregunta** — el alineado del inicio ya pone ese silencio. Solo se informa: `[SYNC] - El audio empieza d s más tarde que el vídeo: offset ya conservado por ffmpeg, no se compensa.` → `sync = 0`.
 - **`syncAdelay = false`** (WAV clásico, que sí pierde los timestamps): se avisa y se **pregunta** cuánto silencio añadir, con `d` por defecto:
   - `[ENTER]` → usar `d` (el detectado).
   - teclear un número → usar ese (ajuste manual).

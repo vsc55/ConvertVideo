@@ -1412,6 +1412,91 @@ function Get-CvVideoPictureState {
     }
 }
 
+function Resolve-CvVideoCopySource {
+    <#
+        PURO. Que hace falta para COPIAR tal cual la pista de video de esta fuente (perfil que copia el
+        video, o 'si engorda, quedarse con el original'). Devuelve @{ GenPts; Lossy; Codec }:
+          GenPts  la fuente no trae el instante en que se MUESTRA cada fotograma (pts): su formato
+                  (format_name de ffprobe) esta en encode.video.copyGenPtsFormats (de serie, AVI).
+                  El MKV no admite un paquete sin pts y la copia fallaba entera ("Can't write packet
+                  with unknown timestamp"); con -fflags +genpts en esa entrada ffmpeg los rellena.
+          Lossy   ...y ademas el codec esta en encode.video.copyLossyCodecs y lleva fotogramas B
+                  (has_b_frames > 0): ahi rellenarlos PIERDE fotogramas (medido, H.264 en AVI: 2 de
+                  901, el 3o y el ultimo; en Xvid/DivX, ninguno). Se evita copiar donde se pueda.
+        $VideoIndex = pista de video del job (-1 = la primera).
+    #>
+    param([Parameter(Mandatory)]$Context, $Info, [int]$VideoIndex = -1)
+    $out = @{
+        GenPts   = $false
+        Lossy    = $false
+        Codec    = ''
+        Mkvmerge = $false
+    }
+    if ($null -eq $Info -or $null -eq $Info.format) { return $out }
+    $fmts = @("$($Info.format.format_name)".ToLower().Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+    $out.GenPts = (@($fmts | Where-Object { @($Context.CopyGenPtsFormats) -contains $_ }).Count -gt 0)
+    $vs = @(@($Info.streams) | Where-Object { $_.codec_type -eq 'video' })
+    $v  = @($vs | Where-Object { [int]$_.index -eq $VideoIndex })
+    $v  = $(if ($v.Count -gt 0) { $v[0] } elseif ($vs.Count -gt 0) { $vs[0] } else { $null })
+    if ($null -ne $v) {
+        $out.Codec = "$($v.codec_name)".ToLower()
+        $bf = 0
+        [void][int]::TryParse("$($v.has_b_frames)", [ref]$bf)
+        $out.Lossy = $out.GenPts -and ($bf -gt 0) -and (@($Context.CopyLossyCodecs) -contains $out.Codec)
+    }
+    # BETA (test.betaMkvmergeAvi): esa copia con perdida se hace pasando antes el video por mkvmerge,
+    # que si reconstruye el instante de cada fotograma (exacto). Si mkvmerge.exe esta, lo mira el worker.
+    $out.Mkvmerge = $out.Lossy -and [bool]$Context.BetaMkvmergeAvi
+    return $out
+}
+
+function Get-CvMkvmergeVideoArgs {
+    <#
+        PURO. mkvmerge que rehace a MKV SOLO la pista de video de $Src (beta test.betaMkvmergeAvi): sin
+        audio, subtitulos, capitulos, adjuntos ni etiquetas (todo eso sigue saliendo del original por
+        ffmpeg, como siempre). mkvmerge reconstruye bien el instante de cada fotograma de un AVI con
+        fotogramas B, que ffmpeg con -fflags +genpts deduce mal (pierde 1-2): medido, 480/480 y 901/901
+        fotogramas identicos, primer fotograma en el 0 como el audio, y despues copiable por ffmpeg.
+        Golden-testeable.
+    #>
+    param([Parameter(Mandatory)][string]$Src, [Parameter(Mandatory)][string]$Out)
+    $a = @(
+        '-q'
+        '-o'
+        $Out
+        '--no-audio'
+        '--no-subtitles'
+        '--no-chapters'
+        '--no-attachments'
+        '--no-global-tags'
+        '--no-track-tags'
+        $Src
+    )
+    return ,$a
+}
+
+function Invoke-CvMkvmergeVideo {
+    <#
+        BETA (test.betaMkvmergeAvi). Rehace con mkvmerge la pista de video de $File en $OutFile
+        (Get-CvMkvmergeVideoArgs). Devuelve $true si queda un fichero valido. mkvmerge acaba con 0
+        (bien) o 1 (bien, con avisos); 2 es error. Si falta mkvmerge.exe -es un fichero OPCIONAL de
+        mkvtoolnix- lo dice (como reinstalarlo) y devuelve $false: quien llama sigue como sin la beta.
+    #>
+    param([Parameter(Mandatory)]$Context, [Parameter(Mandatory)][string]$File, [Parameter(Mandatory)][string]$OutFile)
+    $exe = "$($Context.MkvMerge)"
+    if ($exe -eq '' -or -not (Test-Path -LiteralPath $exe)) {
+        Write-CvLog 'VIDEO' (Get-CvText -Key 'vd.mkvmerge.falta')
+        return $false
+    }
+    if (Test-Path -LiteralPath $OutFile) { Remove-Item -Force -LiteralPath $OutFile -ErrorAction SilentlyContinue }
+    Start-CvStep $Context 'VIDEO' (Get-CvText -Key 'vd.mkvmerge.paso')
+    $r = Invoke-ToolCapture -Exe $exe -Arguments (Get-CvMkvmergeVideoArgs -Src $File -Out $OutFile) -Context $Context
+    $ok = ([int]$r.ExitCode -le 1) -and (Test-Path -LiteralPath $OutFile) -and ((Get-Item -LiteralPath $OutFile).Length -gt 0)
+    Stop-CvStep $Context 'VIDEO' $ok -FailMsg (Get-CvText -Key 'vd.mkvmerge.mal' -Values @($r.ExitCode))
+    if (-not $ok -and (Test-Path -LiteralPath $OutFile)) { Remove-Item -Force -LiteralPath $OutFile -ErrorAction SilentlyContinue }
+    return $ok
+}
+
 function Get-CvVideoKeepPlan {
     <#
         PURO. Si toca quedarse con la pista de video ORIGINAL en vez de la recien codificada.
@@ -1421,6 +1506,9 @@ function Get-CvVideoKeepPlan {
         mejor en todo -mas pequeno y sin perdida-. El audio, los subtitulos y los capitulos ya estan
         hechos: solo cambia de donde sale el video al multiplexar.
 
+        -CopyLossy: copiar el video de esta fuente PERDERIA fotogramas (Resolve-CvVideoCopySource.Lossy,
+        p. ej. H.264 con fotogramas B en un AVI): entonces nunca se usa el original, aunque engorde.
+
         Devuelve @{ UseOriginal; Reason }.
     #>
     param(
@@ -1428,7 +1516,8 @@ function Get-CvVideoKeepPlan {
         [long]$OriginalBytes = 0,
         [bool]$Untouched = $true,
         [bool]$Enabled = $false,
-        [double]$Ratio = 1.0
+        [double]$Ratio = 1.0,
+        [bool]$CopyLossy = $false
     )
     if (-not $Enabled) {
         return @{
@@ -1440,6 +1529,12 @@ function Get-CvVideoKeepPlan {
         return @{
             UseOriginal = $false
             Reason      = (Get-CvText -Key 'vd.keep.imagen')
+        }
+    }
+    if ($CopyLossy) {
+        return @{
+            UseOriginal = $false
+            Reason      = (Get-CvText -Key 'vd.keep.copia')
         }
     }
     if ($EncodedBytes -le 0 -or $OriginalBytes -le 0) {

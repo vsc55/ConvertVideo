@@ -15,4 +15,11 @@
 /config.*json
 /config/*.json
 !/config/config.json.example
-/Proceso/*.json
+/Proceso/*.json# Web de la documentacion (docs-web/): lo que junta preparar.py y lo que genera MkDocs. Y su
+# requirements.txt SI va al repo (el *.txt de arriba lo ignoraria y el workflow fallaria).
+/docs-web/_src/
+/docs-web/site/
+!/docs-web/requirements.txt
+# Python (los hooks y scripts de docs-web/): la cache de bytecode que crea al importarlos.
+__pycache__/
+*.py[cod]

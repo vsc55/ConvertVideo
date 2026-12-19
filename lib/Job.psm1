@@ -74,6 +74,7 @@ function Get-CvTempPaths {
     param([Parameter(Mandatory)]$Context, [Parameter(Mandatory)][string]$Name)
     [pscustomobject]@{
         Video    = Join-Path $Context.Proceso ("{0}.mkv" -f $Name)           # video recodificado temporal
+        VideoSrc = Join-Path $Context.Proceso ("{0}_vsrc.mkv" -f $Name)      # video del ORIGINAL rehecho por mkvmerge (beta test.betaMkvmergeAvi)
         Audio    = Join-Path $Context.Proceso ("{0}.m4a" -f $Name)           # audio recodificado temporal (AAC)
         AudioMka = Join-Path $Context.Proceso ("{0}.mka" -f $Name)           # audio recodificado temporal (no-AAC: ac3/eac3/mp3/flac/opus)
         SyncWav  = Join-Path $Context.Proceso ("{0}_concat.wav" -f $Name)    # wav de sincronizacion (silencio + audio)
@@ -147,6 +148,7 @@ function Remove-CvTemps {
     $tmp = Get-CvTempPaths -Context $Context -Name $Name
     $tmpFiles = @(
         $tmp.Video
+        $tmp.VideoSrc
         $tmp.Audio
         $tmp.AudioMka
         $tmp.SyncWav

@@ -293,6 +293,27 @@ try {
         if ($o) { Assert-True ("sync ${lbl}: duracion +~0.5s") ((Get-Dur $o) -ge 2.4) }
     }
 
+    # audio que EMPIEZA TARDE (8 s, mas alla de lo que ffprobe sondea: le da start_time 0). La deteccion
+    # tiene que medirlo igual, y el temporal tiene que empezar en 0 con ese silencio delante: el
+    # multiplexado pone cada entrada a 0, asi que un temporal que empezase en 8 s saldria adelantado.
+    Reset-Ctx; Clear-Work
+    $ctx.SyncAdelay = $true; $ctx.VolumeMethod = 'loudnorm'
+    $f = Join-Path $ctx.Original 'tarde.mkv'
+    $c = Invoke-FF @('-f','lavfi','-t','14','-i','testsrc2=size=320x240:rate=30','-itsoffset','8','-f','lavfi','-t','6','-i','sine=frequency=440:sample_rate=48000',
+                     '-map','0:v','-map','1:a','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac',"$f")
+    Assert-True 'tarde: entrada creada' (($c -eq 0) -and (Test-Path -LiteralPath $f))
+    $ti = Get-Info $f
+    $d  = [double](Get-AudioInitDelay -Context $ctx -File $f -Index 1 -Info $ti)
+    Assert-True ("tarde: retardo medido aunque ffprobe diga 0 ({0})" -f $d) ([math]::Abs($d - 8) -lt 0.1)
+    $o = Invoke-AudioRun -Context $ctx -Prof (New-CvProfile -AudioEncoder 'aac_coder' -AudioBitrate '128k') -File $f -Index 1 -Duration 14 -SourceChannels 1 -Pos 0
+    Assert-True 'tarde: temporal creado' ($o -and (Test-Path -LiteralPath $o))
+    if ($o) {
+        $p0 = "$(& "$($ctx.FFprobe)" -v error -select_streams a:0 -read_intervals '%+#1' -show_entries packet=pts_time -of csv=p=0 $o 2>$null)".Trim()
+        $p0 = [double]::Parse($(if ($p0) { ($p0 -split ',')[0] } else { '99' }), [System.Globalization.CultureInfo]::InvariantCulture)
+        Assert-True ("tarde: el temporal empieza en 0 ({0})" -f $p0) ([math]::Abs($p0) -lt 0.05)
+        Assert-True 'tarde: y dura el silencio + el audio (~14 s)' ((Get-Dur $o) -ge 13.8)
+    }
+
     # no-upmix: origen estereo + audioChannels 6 -> se mantiene 2ch
     Reset-Ctx; Clear-Work
     $ctx.AudioChannels = 6

@@ -155,6 +155,15 @@ function New-CvToolContext {
             $c.MkvExtract = Join-Path $md2 'mkvextract.exe'
         }
     }
+    # mkvmerge (beta test.betaMkvmergeAvi): fichero OPCIONAL de mkvtoolnix, misma carpeta. Puede no
+    # estar (instalacion de antes de que se extrajera): quien lo use mira que exista.
+    if ($c.PSObject.Properties['MkvMerge']) {
+        $mkvApp3 = Get-CvAppDescriptor -Context $Context -Name 'mkvtoolnix'
+        if ($mkvApp3) {
+            $md3 = Get-CvToolDir -Context $Context -Name 'mkvtoolnix' -Version "$($mkvApp3.selected)"
+            $c.MkvMerge = Join-Path $md3 'mkvmerge.exe'
+        }
+    }
     return $c
 }
 
@@ -418,6 +427,19 @@ function Install-CvTool {
                 catch { Write-CvLog 'GLOBAL' (Get-CvText -Key 'tl.copia.no' -Values @($tag, $_.Exception.Message)); $ok = $false }
             }
             else { Write-CvLog 'GLOBAL' (Get-CvText -Key 'tl.nofound' -Values @($tag, $file)); $ok = $false }
+        }
+        # Los OPCIONALES (descriptor 'optionalFiles'): se copian si vienen en el paquete; si no, o si
+        # no se pueden copiar, la instalacion sigue valida (no cuentan en Test-CvToolInstalled).
+        foreach ($file in @($app.optionalFiles | Where-Object { "$_" -ne '' })) {
+            $src = Join-Path $bin $file
+            if (-not (Test-Path -LiteralPath $src)) {
+                $alt = Get-ChildItem -LiteralPath $tmp -Recurse -File -Filter $file -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($alt) { $src = $alt.FullName }
+            }
+            if (Test-Path -LiteralPath $src) {
+                try { Copy-Item -Force -LiteralPath $src -Destination (Join-Path $destDir $file) -ErrorAction Stop }
+                catch { Write-CvLog 'GLOBAL' (Get-CvText -Key 'tl.copia.no' -Values @($tag, $_.Exception.Message)) }
+            }
         }
     }
     Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue

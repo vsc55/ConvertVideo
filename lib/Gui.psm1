@@ -250,6 +250,53 @@ function Get-CvGuiLayoutValue {
     return $Default
 }
 
+function ConvertTo-CvGuiColumnWidths {
+    <#
+        PURO. Los anchos de las columnas de una lista para APUNTARLOS: tabla Key -> ancho, por la Key
+        de su entrada del catalogo y no por su posicion (asi reordenar o anadir columnas no le pone a
+        cada una el ancho de otra). $Widths = los anchos en el orden de las columnas.
+    #>
+    param($Columns = @(), $Widths = @())
+    $out = [ordered]@{}
+    $cols = @($Columns)
+    $ws   = @($Widths)
+    for ($i = 0; $i -lt $cols.Count -and $i -lt $ws.Count; $i++) { $out["$($cols[$i].Key)"] = [int]$ws[$i] }
+    return $out
+}
+
+function Resolve-CvGuiColumnWidths {
+    <#
+        PURO. Que ancho poner a cada columna (en el orden del catalogo) a partir de lo APUNTADO: $null
+        = dejar el del catalogo. Lo apuntado va por Key (ConvertTo-CvGuiColumnWidths), venga como tabla
+        o como objeto (JSON leido); una Key que ya no existe se ignora y una columna nueva se queda con
+        el suyo. Por compatibilidad, una LISTA (como se apuntaba antes, por posicion) solo vale si
+        tiene tantos anchos como columnas: se guardo con este mismo orden, y al cerrar se reescribe por
+        Key. -Skip = Keys que no se tocan (la que se estira sola). Fuera de [-Min, -Max], $null.
+    #>
+    param($Columns = @(), $Saved = $null, [string[]]$Skip = @(), [int]$Min = 20, [int]$Max = 2000)
+    $cols = @($Columns)
+    $out  = @()
+    $porPos = ($null -ne $Saved) -and ($Saved -is [array])
+    $lista  = @(if ($porPos) { $Saved })
+    for ($i = 0; $i -lt $cols.Count; $i++) {
+        $k = "$($cols[$i].Key)"
+        $v = $null
+        if ($Skip -notcontains $k -and $null -ne $Saved) {
+            if ($porPos) {
+                if ($lista.Count -eq $cols.Count) { $v = $lista[$i] }
+            } elseif ($Saved -is [System.Collections.IDictionary]) {
+                if ($Saved.Contains($k)) { $v = $Saved[$k] }
+            } else {
+                $p = $Saved.PSObject.Properties[$k]
+                if ($p) { $v = $p.Value }
+            }
+        }
+        $n = 0
+        if ($null -ne $v -and [int]::TryParse("$v", [ref]$n) -and $n -ge $Min -and $n -le $Max) { $out += $n } else { $out += $null }
+    }
+    return ,$out
+}
+
 function Resolve-CvGuiWindowSize {
     <#
         PURO. Con que tamano abrir una ventana: el recordado si es USABLE y, si no, el de la config.
@@ -2957,6 +3004,10 @@ function Add-CvGuiTrayIcon {
         $menu = New-Object System.Windows.Forms.ContextMenuStrip
         $miAbrir  = $menu.Items.Add((Get-CvText -Key 'comun.abrir'))
         $miCerrar = $menu.Items.Add((Get-CvText -Key 'comun.cerrar'))
+        # Con nombre, como el resto de controles: quien los busque (las baterias) va por el nombre y no
+        # por su posicion en el menu.
+        $miAbrir.Name  = 'cvTrayOpen'
+        $miCerrar.Name = 'cvTrayClose'
         $ni.ContextMenuStrip = $menu
         [void](Set-CvGuiMenuTheme -Menu $menu -Palette (Get-CvGuiCurrentPalette))
         # Y cada vez que se abre, con el tema de AHORA: cuelga del icono y no de un control, asi que
@@ -3309,13 +3360,63 @@ function Add-CvGuiListColumns {
         Columnas de un ListView a partir de un CATALOGO (@{ Key; Text; Width }): la ventana dice
         DONDE va la lista y el catalogo dice QUE columnas lleva. Asi el orden y los anchos se miran
         -y se prueban- sin abrir ninguna ventana, y quien necesite una columna concreta la busca por
-        su Key con Get-CvGuiCatalogIndex en vez de escribir el numero a mano.
+        su Key con Get-CvGuiCatalogIndex en vez de escribir el numero a mano. 'Align' (opcional):
+        Left (por defecto), Right o Center.
     #>
     param(
         [Parameter(Mandatory = $true)]$List,
         $Columns = @()
     )
-    foreach ($c in @($Columns)) { [void]$List.Columns.Add("$($c.Text)", [int]$c.Width) }
+    foreach ($c in @($Columns)) {
+        $al = "$($c.Align)"
+        if ($al -eq '') { [void]$List.Columns.Add("$($c.Text)", [int]$c.Width) }
+        else { [void]$List.Columns.Add("$($c.Text)", [int]$c.Width, [System.Windows.Forms.HorizontalAlignment]$al) }
+    }
+}
+
+function Get-CvGuiCatalogCells {
+    <#
+        PURO. Las celdas de una fila EN EL ORDEN DEL CATALOGO, a partir de una tabla Key -> texto: cada
+        texto cae en la columna de su Key, la tenga donde la tenga. Una Key del catalogo sin valor da ''
+        y una Key que el catalogo no tiene LANZA (seria una celda que no se ve, como un Kind desconocido).
+        Es lo que permite reordenar o anadir columnas sin descuadrar ninguna fila.
+    #>
+    param($Columns = @(), $Cells = @{})
+    foreach ($k in @($Cells.Keys)) {
+        if ((Get-CvGuiCatalogIndex -Items $Columns -Key "$k") -lt 0) { throw ("Celda '{0}' sin columna en el catalogo" -f $k) }
+    }
+    $out = @()
+    foreach ($c in @($Columns)) {
+        $k = "$($c.Key)"
+        $out += $(if ($Cells.ContainsKey($k)) { "$($Cells[$k])" } else { '' })
+    }
+    return ,$out
+}
+
+function New-CvGuiListItem {
+    <#
+        Una fila de ListView con cada celda en la columna de su Key (Get-CvGuiCatalogCells). Lleva
+        TODAS las celdas del catalogo, aunque esten vacias, para que despues se puedan escribir por Key
+        (Set-CvGuiListCell).
+    #>
+    param($Columns = @(), $Cells = @{})
+    $txt = Get-CvGuiCatalogCells -Columns $Columns -Cells $Cells
+    $it = New-Object System.Windows.Forms.ListViewItem("$(if (@($txt).Count -gt 0) { $txt[0] } else { '' })")
+    for ($i = 1; $i -lt @($txt).Count; $i++) { [void]$it.SubItems.Add("$($txt[$i])") }
+    return $it
+}
+
+function Set-CvGuiListCell {
+    <#
+        Escribe UNA celda de una fila por la Key de su columna (no por su numero). Solo la toca si
+        cambia (repintar una lista que se refresca a menudo parpadea). Una Key que no esta en el
+        catalogo lanza.
+    #>
+    param([Parameter(Mandatory = $true)]$Item, $Columns = @(), [string]$Key = '', [string]$Text = '')
+    $ix = Get-CvGuiCatalogIndex -Items $Columns -Key $Key
+    if ($ix -lt 0) { throw ("Columna '{0}' que no esta en el catalogo" -f $Key) }
+    while ($Item.SubItems.Count -le $ix) { [void]$Item.SubItems.Add('') }
+    if ($Item.SubItems[$ix].Text -ne $Text) { $Item.SubItems[$ix].Text = $Text }
 }
 
 function Get-CvGuiCatalogIndex {

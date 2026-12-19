@@ -131,6 +131,9 @@ function Get-CvJobAudioColumns {
         @{ Key = 'ch';    Text = (Get-CvText -Key 'job.col.canales'); Width = 70  }
         @{ Key = 'codec'; Text = (Get-CvText -Key 'job.col.codec');   Width = 90  }
         @{ Key = 'def';   Text = (Get-CvText -Key 'job.col.predet');  Width = 70  }
+        # Lo que la pista empieza despues del video (medido, de CADA pista). Al lado de 'Sync' para que se
+        # vea que son dos cosas: este ya lo conserva la salida; 'Sync' es el retardo que se SUMA.
+        @{ Key = 'start'; Text = (Get-CvText -Key 'job.col.empieza'); Width = 90  }
         @{ Key = 'sync';  Text = (Get-CvText -Key 'job.col.sync');    Width = 80  }
     )
     return ,$cols
@@ -193,8 +196,10 @@ function Get-CvJobAudioRows {
         PURO. Filas de la tabla de audio: cruza las pistas del archivo (Get-CvJobAudioOptions) con lo
         elegido en el borrador, para saber cuales van marcadas, con que idioma, sincronia y cual es la
         predeterminada. Separado de la ventana para poder probarlo sin abrirla.
+        -Starts: tabla indice -> segundos que la pista empieza despues del video
+        (Get-CvAudioStartOffsets), de TODAS las pistas, marcadas o no; Start = $null si no se midio.
     #>
-    param($Options, $Tracks)
+    param($Options, $Tracks, $Starts = $null)
     $byIdx = @{}
     foreach ($t in @($Tracks)) { $byIdx[[int]$t.Index] = $t }
     $out = @()
@@ -210,6 +215,7 @@ function Get-CvJobAudioRows {
             Keep     = ($null -ne $t)
             Lang     = $(if ($t) { "$($t.Lang)" } else { "$($o.Lang)" })
             Sync     = $(if ($t) { [double]$t.Sync } else { 0.0 })
+            Start    = $(if ($null -ne $Starts -and $Starts.ContainsKey([int]$o.Index)) { [double]$Starts[[int]$o.Index] } else { $null })
             Default  = [bool]($t -and $t.Default)
         }
     }

@@ -1,0 +1,116 @@
+# Web de la documentacion de ConvertVideo (Material for MkDocs), publicada en GitHub Pages por
+# .github/workflows/docs.yml. Lo publicado (README, changelog, docs/ y manual/) lo junta antes
+# docs-web/preparar.py en docs-web/_src, con la misma estructura que el repositorio.
+#
+# En local (desde la raiz del repositorio):
+#   pip install -r docs-web/requirements.txt
+#   python docs-web/preparar.py
+#   mkdocs serve -f docs-web/mkdocs.yml
+site_name: ConvertVideo
+site_description: Conversor y recodificador de vídeo por lotes para Windows (PowerShell + FFmpeg)
+site_url: https://vsc55.github.io/ConvertVideo/
+repo_url: https://github.com/vsc55/ConvertVideo
+repo_name: vsc55/ConvertVideo
+edit_uri: edit/master/
+docs_dir: _src
+site_dir: site
+strict: true
+
+theme:
+  name: material
+  language: es
+  favicon: assets/favicon.ico
+  icon:
+    logo: material/movie-open-cog
+  features:
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.tabs.link
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: blue
+      toggle: {icon: material/weather-night, name: Modo oscuro}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: blue
+      toggle: {icon: material/weather-sunny, name: Modo claro}
+
+hooks:
+  - hooks.py
+
+plugins:
+  - search
+
+# Un enlace a un apartado (#...) que no existe avisa; uno a una pagina que no existe para la compilacion.
+# Y un documento que no esta en el menu (nav) tambien: se publicaria, pero no habria forma de llegar a el.
+# Con 'strict', un aviso para la compilacion: al anadir un documento hay que ponerlo en el nav de abajo.
+validation:
+  links:
+    anchors: warn
+  nav:
+    omitted_files: warn
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - md_in_html
+  - tables
+  # Los identificadores de los titulos, COMO LOS HACE GITHUB (conserva tildes, dos guiones donde habia
+  # ' - '): los documentos enlazan apartados con los de GitHub, y asi valen igual en el repo y en la web.
+  - toc:
+      permalink: true
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+nav:
+  - Inicio: README.md
+  - Manual de uso:
+      - manual/README.md
+      - Primeros pasos: manual/01-primeros-pasos.md
+      - Preparar los vídeos: manual/02-preparar.md
+      - Convertir (la cola): manual/03-convertir.md
+      - Cuando algo no sale: manual/04-cuando-algo-falla.md
+  - Documentación técnica:
+      - docs/README.md
+      - Cómo funciona:
+          - El flujo de trabajo: docs/ref-flujo.md
+          - Arquitectura: docs/ref-arquitectura.md
+          - Audio: docs/explica-audio.md
+          - Control de tasa (CRF, QP): docs/explica-control-tasa.md
+          - Detección de bordes negros: docs/explica-deteccion-bordes.md
+          - Tone-mapping HDR: docs/explica-tonemap-hdr.md
+          - Vídeo anamórfico: docs/explica-anamorfico.md
+          - Control de calidad: docs/explica-calidad.md
+      - Referencia:
+          - Configuración (config.json): docs/ref-configuracion.md
+          - Perfiles: docs/ref-perfiles.md
+          - La cola en ventana: docs/ref-cola.md
+          - Setup: docs/ref-setup.md
+          - Jobs y bloqueos: docs/ref-jobs.md
+          - Herramientas: docs/ref-herramientas.md
+          - Comandos que se lanzan: docs/ref-comandos.md
+          - Opciones de ffmpeg: docs/ref-ffmpeg.md
+          - Pruebas: docs/ref-pruebas.md
+          - FixSyncSub: docs/ref-fixsyncsub.md
+      - Trampas y casos:
+          - Trampas (gotchas): docs/ref-gotchas.md
+          - "Caso: rendimiento con subtítulos": docs/caso-rendimiento-subtitulos.md
+  - Cambios: changelog.md

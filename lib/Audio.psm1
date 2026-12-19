@@ -241,16 +241,38 @@ function Get-CvLoudnormFilter {
     'loudnorm=I={0}:TP={1}:LRA={2}' -f $I.ToString($inv), $TP.ToString($inv), $LRA.ToString($inv)
 }
 
+function Get-CvAudioAlignFilter {
+    <#
+        PURO. Filtro que hace EMPEZAR la pista en el 0 del archivo: 'aresample=async=1:first_pts=0'
+        rellena con silencio lo que la pista empiece mas tarde (y los huecos de mas de 0,1 s por el
+        camino). Vacio si encode.audio.alignStart esta apagado.
+
+        Por que hace falta: por etapas, el audio va a un temporal (.m4a/.mka) que CONSERVA su inicio (p.
+        ej. 14,9 s), pero el multiplexado lo mete como OTRA entrada con '-c copy' y ffmpeg pone cada
+        entrada a 0 por su cuenta (le resta su propio inicio): el audio salia 14,9 s ADELANTADO. Con el
+        silencio ya dentro, la pista empieza en 0 y no hay nada que perder. En una pasada no se perdia
+        (una sola entrada), pero se aplica igual: las dos rutas emiten la misma cadena.
+    #>
+    param($Context)
+    if ($null -ne $Context -and [bool]$Context.AudioAlignStart) {
+        return 'aresample=async=1:first_pts=0'
+    }
+    return ''
+}
+
 function Get-CvAudioFilterChain {
     <#
-        Ensambla, EN ORDEN, la rama de filtros de una pista de audio: sincronia (adelay) -> downmix
-        (pan voz reforzada) -> volumen (loudnorm/volume). Devuelve un array con los filtros no vacios
-        (el llamador lo une con ','); vacio si no hay ninguno. Funcion PURA: cada parte se calcula fuera
-        (el metodo de volumen difiere por ruta: loudnorm inline, peak con ganancia medida, aacgain post),
-        aqui solo se ordena. Fuente unica del ORDEN, compartida por Invoke-AudioRun y Get-CvOnePassArgs.
+        Ensambla, EN ORDEN, la rama de filtros de una pista de audio: alinear el inicio (aresample) ->
+        sincronia (adelay) -> downmix (pan voz reforzada) -> volumen (loudnorm/volume). Devuelve un array
+        con los filtros no vacios (el llamador lo une con ','); vacio si no hay ninguno. Funcion PURA:
+        cada parte se calcula fuera (el metodo de volumen difiere por ruta: loudnorm inline, peak con
+        ganancia medida, aacgain post), aqui solo se ordena. Fuente unica del ORDEN, compartida por
+        Invoke-AudioRun y Get-CvOnePassArgs. El alineado va PRIMERO: el silencio que pone es el que le
+        faltaba a la pista de origen, y el adelay de la sincronia se suma despues.
     #>
-    param([string]$SyncFilter = '', [string]$DownmixPan = '', [string]$VolumeFilter = '')
+    param([string]$AlignFilter = '', [string]$SyncFilter = '', [string]$DownmixPan = '', [string]$VolumeFilter = '')
     $parts = @()
+    if ($AlignFilter)  { $parts += $AlignFilter }
     if ($SyncFilter)   { $parts += $SyncFilter }
     if ($DownmixPan)   { $parts += $DownmixPan }
     if ($VolumeFilter) { $parts += $VolumeFilter }
@@ -261,6 +283,11 @@ function Get-CvAudioStartOffset {
     <#
         PURO. Lo que una pista empieza despues que el archivo segun ffprobe (start_time de la pista menos
         el del formato), nunca negativo; $null si falta alguno de los dos (entonces hay que medirlo).
+
+        Tambien $null si los dos son IGUALES: ffprobe solo mira el principio del archivo (5 MB / 5 s;
+        en un 4K, menos de un segundo), y a la pista cuyo primer paquete cae mas alla le copia el
+        start_time DEL ARCHIVO. Un audio que empezaba en 14,9 s salia con start_time 0 = 'empieza con
+        el archivo', no se media y no se veia el desfase. Igual que el del archivo no es un dato: se mide.
     #>
     param($Info, [int]$Index)
     if ($null -eq $Info -or $null -eq $Info.format) { return $null }
@@ -271,6 +298,8 @@ function Get-CvAudioStartOffset {
     $sst = 0.0
     if (-not [double]::TryParse("$($Info.format.start_time)", [System.Globalization.NumberStyles]::Float, $inv, [ref]$fst)) { return $null }
     if (-not [double]::TryParse("$($s[0].start_time)", [System.Globalization.NumberStyles]::Float, $inv, [ref]$sst)) { return $null }
+    # Igual al del archivo: puede ser el relleno de ffprobe (pista no vista al sondear) -> medir.
+    if ($sst -eq $fst) { return $null }
     # ffmpeg no da negativos (un audio que empieza ANTES que el archivo cuenta como 0).
     return [double][math]::Max(0.0, [math]::Round($sst - $fst, 6))
 }
@@ -282,7 +311,8 @@ function Get-AudioInitDelay {
         Con -Info (lo de ffprobe, que ya se tiene) sale de ahi: el start_time de la pista menos el del
         archivo, que es justo el pts_time que da ffmpeg (este resta el inicio del archivo). Medido en
         las 24 pistas de las fixtures y en audios retrasados en MKV y MP4: iguales al milesimo. Ahorra
-        lanzar un ffmpeg por pista. Si ffprobe no trae los dos datos, se mide como siempre.
+        lanzar un ffmpeg por pista. Si ffprobe no trae los dos datos, o el de la pista es igual al del
+        archivo (puede ser un relleno: ver Get-CvAudioStartOffset), se mide decodificando el 1er frame.
     #>
     param([Parameter(Mandatory)]$Context, [Parameter(Mandatory)][string]$File, [int]$Index, $Info = $null)
     $desdeInfo = Get-CvAudioStartOffset -Info $Info -Index $Index
@@ -296,6 +326,27 @@ function Get-AudioInitDelay {
         if ($null -ne $v) { return $v }
     }
     return 0.0
+}
+
+function Get-CvAudioStartOffsets {
+    <#
+        Lo que EMPIEZA cada pista de audio del archivo despues que el archivo (el video), en segundos:
+        tabla indice absoluto -> segundos (redondeado al milesimo). TODAS las pistas, sin mirar idioma
+        ni cuales se van a conservar: cada una puede empezar tarde por su cuenta (p. ej. el doblaje 14,9 s
+        despues y la original en el 0). Con la misma medida que la sincronia (Get-AudioInitDelay: ffprobe
+        si el dato es fiable y, si no, el primer frame). Lo ensena el editor del job en su columna
+        'Empieza (s)'; es informativo: ese desfase ya lo conserva la cadena de audio (alignStart), no es
+        el 'Sync' que se suma. Una pista que no se puede medir no sale en la tabla. Nunca lanza.
+    #>
+    param([Parameter(Mandatory)]$Context, [Parameter(Mandatory)][string]$File, $Info)
+    $out = @{}
+    foreach ($s in @(Get-AudioStreams -Info $Info)) {
+        try {
+            $d = Get-AudioInitDelay -Context $Context -File $File -Index ([int]$s.index) -Info $Info
+            if ($null -ne $d) { $out[[int]$s.index] = [math]::Round([double]$d, 3) }
+        } catch { }
+    }
+    return $out
 }
 
 function Get-CvStreamEndPts {
@@ -1095,10 +1146,12 @@ function Invoke-AudioAsk {
                 # del origen ya estan alineados (solo no hay sonido en ese primer tramo). Compensarlo con
                 # silencio SOLO hace falta si la ruta PIERDE los timestamps al procesar la pista: eso ocurre
                 # unicamente en el modo WAV clasico (syncAdelay = false), porque el WAV no guarda marcas de
-                # tiempo. Con syncAdelay = true (por defecto, y obligatorio en una-pasada) ffmpeg CONSERVA el
-                # offset -tanto en el filter_complex de una-pasada como en el temporal .m4a/.mka de etapas-,
-                # asi que anadir el silencio lo DUPLICARIA y dejaria el audio $delay s tarde (desincronia real
-                # en la salida, con la fuente correcta). Verificado con ffprobe/silencedetect.
+                # tiempo. Con syncAdelay = true (por defecto, y obligatorio en una-pasada) el offset llega
+                # bien a la salida porque la cadena de audio lo convierte en SILENCIO al principio
+                # (Get-CvAudioAlignFilter, encode.audio.alignStart): anadir aqui el silencio lo DUPLICARIA y
+                # dejaria el audio $delay s tarde. OJO: el temporal .m4a/.mka por etapas SI conserva el offset,
+                # pero el multiplexado lo perdia (pone cada entrada a 0): sin el alineado, por etapas, el
+                # audio salia $delay s ADELANTADO. Verificado con ffprobe sobre la salida, no solo el temporal.
                 if ($Context.SyncAdelay) {
                     Write-CvLog 'AUDIO' (Get-CvText -Key 'au.sync.tarde' -Values @($delay, $lbl)) -Indent 3
                 }
@@ -1385,10 +1438,10 @@ function Invoke-AudioRun {
     # Cadena de filtros = sincronia (adelay, beta) + downmix voz + volumen; si no hay ninguno, mapeo
     # directo. El downmix pan va DESPUES de la sincronia y ANTES del volumen (orden en la fuente unica
     # Get-CvAudioFilterChain). Si la fuente es el WAV clasico, el downmix ya se hizo al generarlo.
-    # Cadena de filtros (sincronia -> downmix -> volumen; el downmix del WAV clasico ya se hizo al generarlo)
+    # Cadena de filtros (alinear inicio -> sincronia -> downmix -> volumen; el downmix del WAV clasico ya se hizo al generarlo)
     # y comando de encode final (Get-CvAudioEncodeArgs, puro). Opus fuerza 48 kHz (44,1 falla).
     $panPart    = if ($downmix -and -not $fromWav) { $panDown } else { '' }
-    $chainParts = Get-CvAudioFilterChain -SyncFilter $syncFilter -DownmixPan $panPart -VolumeFilter $mainFilter
+    $chainParts = Get-CvAudioFilterChain -AlignFilter (Get-CvAudioAlignFilter $Context) -SyncFilter $syncFilter -DownmixPan $panPart -VolumeFilter $mainFilter
     $arOut      = if ($codec -eq 'libopus') { 48000 } else { $hz }
     $ffArgs     = Get-CvAudioEncodeArgs -Context $Context -Codec $codec -Channels $ch -Ar $arOut -Bitrate "$($Prof.AudioBitrate)" -SourceInput $sourceInput -MapPre $mapPre -ALabel $aLabel -ChainParts $chainParts -FromWav $fromWav -OutFile $outM4a
 

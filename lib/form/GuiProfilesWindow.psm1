@@ -48,11 +48,11 @@ function Show-CvProfilesWindow {
     $lv.MultiSelect   = $false
     $lv.Font          = (New-CvGuiFont 9)
     $lv.Name          = 'cvProfilesList'
-    [void]$lv.Columns.Add((Get-CvText -Key 'perfiles.col.nombre'), 240)   # cabe el '*' del predeterminado
-    [void]$lv.Columns.Add((Get-CvText -Key 'perfiles.col.tipo'), 90)
-    [void]$lv.Columns.Add((Get-CvText -Key 'perfiles.col.hace'), 520)
+    # Las columnas, del catalogo (Get-CvProfileManagerColumns); cada celda va por su Key.
+    $colsPf = Get-CvProfileManagerColumns
+    [void](Add-CvGuiListColumns -List $lv -Columns $colsPf)
     # 'Que hace' se queda con lo que sobre (y de paso no queda cabecera sin columna).
-    [void](Set-CvGuiListFillColumn -List $lv -Index 2 -Min 300)
+    [void](Set-CvGuiListFillColumn -List $lv -Index (Get-CvGuiCatalogIndex -Items $colsPf -Key 'does') -Min 300)
     [void](Set-CvGuiDoubleBuffered -Control $lv)
     $grid.Controls.Add($lv, 0, 0)
 
@@ -122,9 +122,11 @@ function Show-CvProfilesWindow {
             $lv.Items.Clear()
             foreach ($r in $st.Rows) {
                 # '*' delante del predeterminado, como en el menu de consola y en el dialogo.
-                $it = New-Object System.Windows.Forms.ListViewItem($(if ("$($r.Label)" -eq "$($st.Default)") { "* $($r.Label)" } else { "  $($r.Label)" }))
-                [void]$it.SubItems.Add($(if ("$($r.Kind)" -eq 'serie') { (Get-CvText -Key 'perfiles.tipo.serie') } else { (Get-CvText -Key 'perfiles.tipo.propio') }))
-                [void]$it.SubItems.Add("$($r.Text)")
+                $it = New-CvGuiListItem -Columns $colsPf -Cells @{
+                    name = $(if ("$($r.Label)" -eq "$($st.Default)") { "* $($r.Label)" } else { "  $($r.Label)" })
+                    kind = $(if ("$($r.Kind)" -eq 'serie') { (Get-CvText -Key 'perfiles.tipo.serie') } else { (Get-CvText -Key 'perfiles.tipo.propio') })
+                    does = "$($r.Text)"
+                }
                 # Los de serie, en gris: se ve de un vistazo que ahi no se puede escribir.
                 if ("$($r.Kind)" -eq 'serie') { $it.ForeColor = (Get-CvGuiCurrentPalette).Muted }
                 [void]$lv.Items.Add($it)

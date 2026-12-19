@@ -624,6 +624,20 @@ while ($didAny) {
                 $elegida = @($todas | Where-Object { [int]$_.index -eq $vIdxOne })
                 if ($elegida.Count -gt 0) { $elegida[0] } elseif ($todas.Count -gt 0) { $todas[0] } else { [pscustomobject]@{ width = 0; height = 0 } }
             )
+            # Copiar el video tal cual desde esta fuente: si hay que rellenarle los pts (AVI) y si eso
+            # perderia fotogramas (H.264/HEVC con fotogramas B en un AVI). Ver Resolve-CvVideoCopySource.
+            $copySrc = Resolve-CvVideoCopySource -Context $jctx -Info $info -VideoIndex $vIdxOne
+            # BETA (test.betaMkvmergeAvi): esa copia con perdida se hace EXACTA pasando el video por
+            # mkvmerge. Solo si esta mkvmerge.exe (opcional de mkvtoolnix); si no, se dice y se sigue como
+            # sin la beta. $copyLossy = la copia perderia fotogramas y no hay como evitarlo.
+            $mkvmergeOk = [bool]$copySrc.Mkvmerge -and ("$($jctx.MkvMerge)" -ne '') -and (Test-Path -LiteralPath "$($jctx.MkvMerge)")
+            if ([bool]$copySrc.Mkvmerge -and -not $mkvmergeOk) { Write-CvLog 'VIDEO' (Get-CvText -Key 'vd.mkvmerge.falta') }
+            $copyLossy = [bool]$copySrc.Lossy -and -not $mkvmergeOk
+            $vSrcTmp   = (Get-CvTempPaths -Context $jctx -Name $name).VideoSrc
+            if ([bool]$job.video.skip -and $copyLossy) {
+                # El perfil COPIA el video: se copia (no hay con que recodificarlo), pero se dice.
+                Write-CvLog 'VIDEO' (Get-CvText -Key 'cv.copia.pierde' -Values @($copySrc.Codec))
+            }
             $onePass = Test-CvOnePassEligible -Context $jctx -Job $job -Prof $prof
             if ($onePass.Ok) {
                 Write-CvInfoStep $jctx 'WORKER' (Get-CvText -Key 'cv.1pass')
@@ -684,7 +698,20 @@ while ($didAny) {
             # Indice de la pista de video elegida (congelado en PREPARAR). Jobs antiguos sin el
             # campo -> -1, y tanto Invoke-VideoRun como Invoke-Multiplex caen a '0:v:0' como antes.
             $vIdx = if ($null -ne $job.video.index) { [int]$job.video.index } else { -1 }
-            if ($job.video.skip) { if ($jctx.Debug) { Write-CvLog 'VIDEO' (Get-CvText -Key 'cv.video.skip') } else { Write-Host (Get-CvText -Key 'cv.video.copy') } }
+            if ($job.video.skip) {
+                if ($jctx.Debug) { Write-CvLog 'VIDEO' (Get-CvText -Key 'cv.video.skip') } else { Write-Host (Get-CvText -Key 'cv.video.copy') }
+                # BETA: el video del original, rehecho por mkvmerge, pasa a ser el temporal de video que
+                # usa el multiplexado (lo elige por existir). Si mkvmerge falla, como sin la beta.
+                if ([bool]$copySrc.Lossy -and $mkvmergeOk) {
+                    $vTmpCopia = (Get-CvTempPaths -Context $jctx -Name $name).Video
+                    if (Invoke-CvMkvmergeVideo -Context $jctx -File $f.FullName -OutFile $vSrcTmp) {
+                        Move-Item -Force -LiteralPath $vSrcTmp -Destination $vTmpCopia
+                        Write-CvLog 'VIDEO' (Get-CvText -Key 'vd.mkvmerge.usa')
+                    } else {
+                        Write-CvLog 'VIDEO' (Get-CvText -Key 'cv.copia.pierde' -Values @($copySrc.Codec))
+                    }
+                }
+            }
             else { $videoOk = Invoke-VideoRun -Context $jctx -Prof $prof -File $f.FullName -Crop $job.video.crop -Resize $job.video.resize -Anim ([bool]$job.video.anim) -Index $vIdx -Hdr ([bool]$job.video.hdr) -Duration (Get-MediaDuration $info) -Fps (Get-CvOutputFps -Context $jctx -Info $info) }
 
             # Recodificar que ENGORDA (encode.video.keepOriginalIfBigger): si lo codificado ocupa mas
@@ -707,11 +734,24 @@ while ($didAny) {
                 # gordo (FLAC, mas pistas) le hacia devolver el video original aunque ocupara MAS.
                 if ($encBytes -gt 0 -and "$($origV.From)" -in @('tag', 'bitrate', 'bps')) { $keepExacto = $true }
                 $keep  = Get-CvVideoKeepPlan -EncodedBytes $encBytes -OriginalBytes ([long]$origV.Bytes) -Enabled $true `
-                    -Ratio ([double]$jctx.KeepOriginalRatio) -Untouched ([bool]$img.Untouched)
-                if ([bool]$keep.UseOriginal) {
+                    -Ratio ([double]$jctx.KeepOriginalRatio) -Untouched ([bool]$img.Untouched) -CopyLossy $copyLossy
+                # BETA: con perdida y mkvmerge a mano, el video del original se rehace PRIMERO aparte; solo si
+                # sale bien se tira lo codificado (si falla, se queda lo codificado, que es valido).
+                $origListo = $true
+                if ([bool]$keep.UseOriginal -and [bool]$copySrc.Lossy) {
+                    $origListo = Invoke-CvMkvmergeVideo -Context $jctx -File $f.FullName -OutFile $vSrcTmp
+                    if (-not $origListo) { Write-CvLog 'VIDEO' (Get-CvText -Key 'cv.orig.no' -Values @((Get-CvText -Key 'vd.keep.copia'))) }
+                }
+                if ([bool]$keep.UseOriginal -and $origListo) {
                     Write-CvLog 'VIDEO' (Get-CvText -Key 'cv.orig.usa' -Values @($keep.Reason, $origV.From))
                     if (-not $jctx.Debug) { Write-Host (Get-CvText -Key 'cv.orig.corto') }
                     if (Test-Path -LiteralPath $vTmpPath) { Remove-Item -Force -LiteralPath $vTmpPath -ErrorAction SilentlyContinue }
+                    # El rehecho por mkvmerge ocupa el sitio del temporal de video (el multiplexado lo usa
+                    # por existir); sin la beta no hay temporal y el video sale del original.
+                    if (Test-Path -LiteralPath $vSrcTmp) {
+                        Move-Item -Force -LiteralPath $vSrcTmp -Destination $vTmpPath
+                        Write-CvLog 'VIDEO' (Get-CvText -Key 'vd.mkvmerge.usa')
+                    }
                     $vSkip     = $true
                     $vOriginal = $true
                 } elseif ([bool]$img.Untouched -and "$($keep.Reason)" -ne '') {
@@ -747,12 +787,26 @@ while ($didAny) {
                     -SrcWidth ([int]$vSrcOne.width) -SrcHeight ([int]$vSrcOne.height)
                 $keepFin = Get-CvVideoKeepPlan -Enabled $true -Ratio ([double]$jctx.KeepOriginalRatio) `
                     -EncodedBytes ([long](Get-Item -LiteralPath $outFin).Length) -OriginalBytes ([long]$f.Length) `
-                    -Untouched ([bool]$imgFin.Untouched)
-                if ([bool]$keepFin.UseOriginal) {
+                    -Untouched ([bool]$imgFin.Untouched) -CopyLossy $copyLossy
+                if ([bool]$keepFin.UseOriginal -and [bool]$copySrc.Lossy) {
+                    # BETA: el video del original, rehecho antes por mkvmerge, y de ahi el cambio (su unica
+                    # pista de video, ya con sus instantes: sin genpts). Si mkvmerge falla, no se cambia.
+                    if (Invoke-CvMkvmergeVideo -Context $jctx -File $f.FullName -OutFile $vSrcTmp) {
+                        Write-CvLog 'VIDEO' (Get-CvText -Key 'cv.orig.fin' -Values @($keepFin.Reason))
+                        Write-CvLog 'VIDEO' (Get-CvText -Key 'vd.mkvmerge.usa')
+                        $vOriginal = Invoke-CvVideoSwap -Context $jctx -File $vSrcTmp -OutFile $outFin -VideoIndex -1 -GenPts $false
+                        Remove-Item -Force -LiteralPath $vSrcTmp -ErrorAction SilentlyContinue
+                    } else {
+                        Write-CvLog 'VIDEO' (Get-CvText -Key 'cv.orig.no' -Values @((Get-CvText -Key 'vd.keep.copia')))
+                    }
+                } elseif ([bool]$keepFin.UseOriginal) {
                     Write-CvLog 'VIDEO' (Get-CvText -Key 'cv.orig.fin' -Values @($keepFin.Reason))
-                    $vOriginal = Invoke-CvVideoSwap -Context $jctx -File $f.FullName -OutFile $outFin -VideoIndex $vIdxOne
+                    $vOriginal = Invoke-CvVideoSwap -Context $jctx -File $f.FullName -OutFile $outFin -VideoIndex $vIdxOne -GenPts ([bool]$copySrc.GenPts)
                 } elseif (-not [bool]$imgFin.Untouched) {
                     Write-CvLog 'VIDEO' (Get-CvText -Key 'cv.orig.imagen' -Values @($imgFin.Reason))
+                } elseif ($copyLossy -and [bool]$onePass.Ok) {
+                    # (por etapas ya lo dijo la comparacion fina de arriba: no se repite)
+                    Write-CvLog 'VIDEO' (Get-CvText -Key 'cv.orig.no' -Values @($keepFin.Reason))
                 }
             }
 
