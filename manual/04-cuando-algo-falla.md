@@ -16,6 +16,20 @@ El log de la sesión en curso se puede leer pero no borrar (lo tiene abierto el 
 
 ## Síntomas típicos
 
+```mermaid
+flowchart TD
+    A{"¿Qué ves?"} -->|"Sin terminar"| B["Botón derecho:<br/>Eliminar la salida a medias"]
+    A -->|"Bloqueo huérfano"| C["Botón derecho:<br/>Liberar el bloqueo huérfano<br/>(o espera: otro worker lo coge)"]
+    A -->|"Falla siempre<br/>el mismo archivo"| D["Mira su log (doble clic)<br/>y prueba con un perfil COPY"]
+    A -->|"El progreso no<br/>pasa del 0 %"| E["Edita el job y desmarca<br/>el subtítulo vacío"]
+    A -->|"Audio adelantado<br/>o atrasado"| F["Editor: Sync (s) de la pista<br/>y Escuchar para comprobarlo"]
+    A -->|"Un vídeo no sale<br/>en la lista"| G["Su extensión, en<br/>encode.extensions"]
+    A -->|"Restos de un lote<br/>abandonado"| H["Setup: Mantenimiento"]
+    A -->|"Otra cosa"| L["Lo primero: su log"]
+```
+
+El detalle de cada caso, en la tabla:
+
 | Lo que ves | Qué pasa | Qué hacer |
 |---|---|---|
 | Un archivo en **Sin terminar** | Hay salida en `Convertido\` pero el job sigue: la conversión se cortó. El worker **salta** los archivos que ya tienen salida, así que no se rehará solo. | Botón derecho → *Eliminar la salida a medias*. Vuelve a *En cola*. |
@@ -40,6 +54,17 @@ Si `Proceso\` se ha quedado con restos de un lote abandonado, en setup hay una l
 Se puede borrar por partes: jobs, bloqueos y ficheros de estado de los workers, temporales, o todo. Los vídeos de `Original\` y lo ya convertido **no se tocan**.
 
 > No borres los bloqueos con workers en marcha: dos workers pueden acabar cogiendo el mismo archivo. Primero `Parar al acabar` (o `Cancelar todo`), y luego limpias.
+
+### Mantenimiento: todo lo que se puede limpiar, de una vez
+
+En setup, **Mantenimiento** reúne en una sola lista **todo** lo que se puede limpiar, con cuántos hay y qué se pierde con cada cosa:
+- los jobs y los bloqueos y temporales de `Proceso\`;
+- los logs de sesiones anteriores (el de la sesión en curso **no** se toca);
+- lo que guardan las ventanas (cómo quedaron y los archivos ya analizados).
+
+![Mantenimiento](img/setup-mantenimiento.png)
+
+Marca lo que quieras tirar. Abajo dice cuántos elementos se van a borrar **antes** de hacerlo, y si entran los **jobs** te avisa: habría que volver a preparar esos archivos. Lo que no tiene nada que borrar sale en gris. Lo mismo está en el menú de la consola (`setup.cmd`).
 
 ## Si hace falta ir más abajo
 

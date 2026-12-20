@@ -682,6 +682,36 @@ function Get-CvQueueProgressWidth {
     return (Get-CvGuiFillColumnWidth -ClientWidth $ClientWidth -OtherWidths $OtherWidths -Min $Min)
 }
 
+function Test-CvQueueRowEditable {
+    <#
+        PURO. Si el job de esa fila se puede abrir en el editor: sin preparar (se crea), en cola o sin
+        worker (se retoca). No lo que se esta codificando, ni lo hecho, ni lo que quedo a medias. Fuente
+        unica: el boton/menu Editar, el doble clic y 'Guardar y siguiente' (Get-CvQueueNextEditable).
+    #>
+    param($Row)
+    return ($null -ne $Row -and "$($Row.State)" -in @('pending', 'queued', 'stale'))
+}
+
+function Get-CvQueueNextEditable {
+    <#
+        PURO. 'Guardar y siguiente' del editor del job: la primera fila POR DEBAJO de $After, en el orden
+        en que se ven en la cola, que se pueda editar (Test-CvQueueRowEditable); se saltan las que se
+        estan codificando, las hechas y las que quedaron a medias. $null si no hay ninguna (o si $After
+        ya no esta en la lista): entonces el boton sale apagado. No vuelve a empezar por arriba.
+    #>
+    param($Rows = @(), [string]$After = '')
+    $lista = @($Rows)
+    $desde = -1
+    for ($i = 0; $i -lt $lista.Count; $i++) {
+        if ("$($lista[$i].Name)" -eq $After) { $desde = $i; break }
+    }
+    if ($desde -lt 0) { return $null }
+    for ($i = $desde + 1; $i -lt $lista.Count; $i++) {
+        if (Test-CvQueueRowEditable -Row $lista[$i]) { return $lista[$i] }
+    }
+    return $null
+}
+
 function Get-CvQueueBulkActions {
     <#
         PURO. Que acciones EN BLOQUE aplican a las filas seleccionadas, a cuantas, y con que etiqueta.

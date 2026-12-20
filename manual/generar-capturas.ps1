@@ -689,7 +689,8 @@ if (Test-Group 'job') {
         Save-Shot -Form $f -Name 'job-editor'
         $f.Close()          # se cierra SIN guardar: aqui solo se venia a retratar
     }
-    [void](Show-CvJobWindow -Context $ctx -Name 'Serie_1x04' -File $file)
+    # Como se abre desde la COLA (con 'Guardar y siguiente'), que es lo normal al editar un archivo.
+    [void](Show-CvJobWindow -Context $ctx -Name 'Serie_1x04' -File $file -ShowNext -NextName 'Serie_1x05')
     Stop-Flow
 
     # 'Ajustar...': cambiar un valor del perfil solo para este job.
@@ -743,6 +744,13 @@ if (Test-Group 'preparar') {
             Path = $p
         }
     }
+    # Y uno con DOS pistas de audio en castellano (estereo y 5.1): la consola preguntaria cual, asi
+    # que el recorrido se PARA a revisarlo y abre su editor. Es el caso que cuenta el manual.
+    $p = Add-ShotVideo -Ctx $ctx -Name 'Serie_2x04' -Fixture 'audio-espanol-estereo-y-51.mkv'
+    $files += @{
+        Name = 'Serie_2x04'
+        Path = $p
+    }
     Start-Flow -Seconds 600 -Body {
         $f = Get-TopForm
         if ($null -eq $f) { Wait-Step; return }
@@ -755,12 +763,14 @@ if (Test-Group 'preparar') {
             return
         }
         # Si el recorrido se para a preguntar algo, se abre el EDITOR encima: se retrata (es el caso
-        # que hay que contar en el manual) y se cierra, que aqui no se viene a preparar nada.
+        # que hay que contar en el manual) y se GUARDA tal cual lo propone, para que la captura final
+        # de 'Preparar' salga con todo preparado (cerrandolo, ese archivo saldria 'omitido').
         $au = @($f.Controls.Find('cvJobAudio', $true))
         if ($au.Count -gt 0) {
-            if ($au[0].Items.Count -eq 0) { Wait-Step -Max 400; return }
+            $sv = @($f.Controls.Find('cvJobSave', $true))
+            if ($au[0].Items.Count -eq 0 -or $sv.Count -eq 0 -or -not $sv[0].Enabled) { Wait-Step -Max 400; return }
             Save-Shot -Form $f -Name 'preparar-revision'
-            $f.Close()
+            $sv[0].PerformClick()
             return
         }
         $cl = @($f.Controls.Find('cvPrepClose', $true))
@@ -874,6 +884,27 @@ if (Test-Group 'setup') {
         $f.Close()
     }
     Show-CvCleanWindow -Context $ctx
+    Stop-Flow
+
+    # Mantenimiento: TODO lo que se puede limpiar en una lista, con su recuento (el job, el bloqueo y
+    # los logs sembrados arriba). Se marcan los logs viejos, para que se vea que dice lo que se va a
+    # borrar antes de hacerlo. Se cierra sin limpiar nada.
+    Start-Flow -Body {
+        $f = Get-TopForm
+        if ($null -eq $f) { Wait-Step; return }
+        $lm = @($f.Controls.Find('cvMaintList', $true))
+        if ($lm.Count -eq 0 -or $lm[0].Items.Count -eq 0) { Wait-Step; return }
+        if ($script:step -eq 0) {
+            $textoLogs = Get-CvText -Key 'mant.it.logs'
+            foreach ($it in @($lm[0].Items)) { if ("$($it.Text)" -eq $textoLogs) { $it.Checked = $true } }
+            $script:step = 1
+            return
+        }
+        $shotTimer.Stop()
+        Save-Shot -Form $f -Name 'setup-mantenimiento'
+        $f.Close()
+    }
+    [void](Show-CvMaintenanceWindow -Context $ctx)
     Stop-Flow
 
     # Perfiles propios: la lista con lo que se puede hacer con ellos.

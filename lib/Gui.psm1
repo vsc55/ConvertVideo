@@ -1988,9 +1988,17 @@ function Show-CvGuiCellEditor {
         if ($h.Done) { return }
         $h.Done = $true
         $t = "$($tb.Text)"
-        # Quitarlo DESPUES de este evento: deshacerse de un control dentro de su propio manejador
-        # (Leave, KeyDown) deja a WinForms con un handle que ya no existe.
-        try { [void]$List.BeginInvoke([System.Action]({ try { $List.Controls.Remove($tb); $tb.Dispose() } catch { } }.GetNewClosure())) } catch { }
+        # Se esconde YA (que no se quede a la vista encima de la celda) y se quita DESPUES de este
+        # evento: deshacerse de un control dentro de su propio manejador (Leave, KeyDown) deja a
+        # WinForms con un handle que ya no existe.
+        # OJO: $List y $tb se pasan antes a variables LOCALES. Un GetNewClosure dentro de OTRO cierre
+        # (este $fin lo es) solo copia las locales del momento: con $List/$tb directamente, el bloque
+        # diferido los veia a $null, el catch se lo tragaba y el cuadro se quedaba para siempre encima
+        # de la lista (y el Esc del editor del job lo tomaba por una celda en edicion: nunca cancelaba).
+        try { $tb.Visible = $false } catch { }
+        $lista = $List
+        $caja  = $tb
+        try { [void]$lista.BeginInvoke([System.Action]({ try { $lista.Controls.Remove($caja); $caja.Dispose() } catch { } }.GetNewClosure())) } catch { }
         try { [void]$List.Focus() } catch { }
         & $OnDone $t $Ok
     }.GetNewClosure()

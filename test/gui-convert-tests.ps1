@@ -917,6 +917,28 @@ $cwR3 = Resolve-CvGuiColumnWidths -Columns @(@{ Key = 'a' }, @{ Key = 'b' }) -Sa
 Assert-Eq   'Anchos: la lista de antes, si cuadra' '10|' (@($cwR3 | ForEach-Object { "$_" }) -join '|')
 $cwR4 = Resolve-CvGuiColumnWidths -Columns @(@{ Key = 'a' }, @{ Key = 'b' }) -Saved @(100, 200, 300)
 Assert-Eq   'Anchos: la lista de antes, si no cuadra, nada' '|' (@($cwR4 | ForEach-Object { "$_" }) -join '|')
+# 'Guardar y siguiente' del editor: el SIGUIENTE editable por debajo en la cola (sin preparar, en
+# cola o sin worker); se salta lo que se codifica, lo hecho y lo que quedo a medias, y no da la vuelta.
+$nxRows = @(
+    [pscustomobject]@{ Name = 'A'; State = 'queued' }
+    [pscustomobject]@{ Name = 'B'; State = 'working' }
+    [pscustomobject]@{ Name = 'C'; State = 'done' }
+    [pscustomobject]@{ Name = 'D'; State = 'pending' }
+    [pscustomobject]@{ Name = 'E'; State = 'partial' }
+    [pscustomobject]@{ Name = 'F'; State = 'stale' }
+)
+Assert-Eq   'Siguiente: salta lo que no se edita' 'D' "$((Get-CvQueueNextEditable -Rows $nxRows -After 'A').Name)"
+Assert-Eq   'Siguiente: tambien sin worker'       'F' "$((Get-CvQueueNextEditable -Rows $nxRows -After 'D').Name)"
+Assert-True 'Siguiente: el ultimo, ninguno'       ($null -eq (Get-CvQueueNextEditable -Rows $nxRows -After 'F'))
+# No vuelve a empezar por arriba: la unica editable esta ENCIMA.
+$nxArriba = @(
+    [pscustomobject]@{ Name = 'P'; State = 'pending' }
+    [pscustomobject]@{ Name = 'Q'; State = 'done' }
+    [pscustomobject]@{ Name = 'R'; State = 'working' }
+)
+Assert-True 'Siguiente: no vuelve arriba'         ($null -eq (Get-CvQueueNextEditable -Rows $nxArriba -After 'Q'))
+Assert-True 'Siguiente: uno que ya no esta'       ($null -eq (Get-CvQueueNextEditable -Rows $nxRows -After 'Z'))
+Assert-Eq   'Editable: sin preparar, en cola, sin worker' 'A|D|F' ((@($nxRows | Where-Object { Test-CvQueueRowEditable -Row $_ }) | ForEach-Object { $_.Name }) -join '|')
 
 foreach ($par in @(
     @{ N = 'audio'; I = (Get-CvJobAudioBarItems) }
@@ -2209,6 +2231,295 @@ if ($null -eq $jobInfo) {
         Assert-True 'Perfil del job: se ensena el suyo' ($script:profSel -match [regex]::Escape($lblRaro))
         Assert-True 'Perfil del job: no cae en COPY'    ($script:profSel -notmatch 'V: COPY')
         Assert-Eq   'Perfil del job: se guarda igual'   'libx265' "$((Read-CvJobDraft -Context $ctxJob -Name 'Serie_2x01').Prof.VideoEncoder)"
+
+        # ------------------------------------------------------------------------------------
+        # 'Guardar y siguiente' (abierto desde la cola, -ShowNext): el boton guarda igual que 'Guardar
+        # job' y avisa (Result.Next) de que hay que abrir el siguiente. En el ultimo sale apagado, y
+        # sin -ShowNext (Preparar pendientes) no esta.
+        Write-Host "`nGuiJob - guardar y siguiente" -ForegroundColor Cyan
+        $script:nxCasos = @()
+        foreach ($caso in @(
+            @{ N = 'con siguiente'; Show = $true;  Next = 'Serie_2x02'; Click = $true }
+            @{ N = 'el ultimo';     Show = $true;  Next = '';           Click = $false }
+            @{ N = 'sin el boton';  Show = $false; Next = '';           Click = $false }
+        )) {
+            $script:nxErr = ''
+            $script:nxHay = $false
+            $script:nxOn  = $false
+            $script:nxWaits = 0
+            $script:nxCaso = $caso
+            $tn = New-Object System.Windows.Forms.Timer
+            $tn.Interval = 300
+            $tn.Add_Tick({
+                try {
+                    $f = @([System.Windows.Forms.Application]::OpenForms)[0]
+                    if ($null -eq $f) { return }
+                    $sv = $f.Controls.Find('cvJobSave', $true)[0]
+                    if ($null -eq $sv -or -not $sv.Enabled) {
+                        $script:nxWaits++
+                        if ($script:nxWaits -gt 100) { $tn.Stop(); $script:nxErr = 'la ventana no llego a cargar'; $f.Close() }
+                        return
+                    }
+                    $tn.Stop()
+                    $bn = @($f.Controls.Find('cvJobSaveNext', $true))
+                    $script:nxHay = ($bn.Count -gt 0)
+                    if ($script:nxHay) { $script:nxOn = [bool]$bn[0].Enabled }
+                    if ([bool]$script:nxCaso.Click -and $script:nxHay) { $bn[0].PerformClick() } else { $f.Close() }
+                } catch {
+                    $tn.Stop()
+                    $script:nxErr = "$_"
+                    foreach ($fm in @([System.Windows.Forms.Application]::OpenForms)) { $fm.Close() }
+                }
+            })
+            $nxRes = @{ Next = $false }
+            $tn.Start()
+            if ([bool]$caso.Show) {
+                $nxSaved = Show-CvJobWindow -Context $ctxJob -Name 'Serie_2x01' -File $jobFile -ShowNext -NextName "$($caso.Next)" -Result $nxRes
+            } else {
+                $nxSaved = Show-CvJobWindow -Context $ctxJob -Name 'Serie_2x01' -File $jobFile -Result $nxRes
+            }
+            $tn.Stop()
+            Assert-Eq ("Guardar y siguiente ({0}): sin excepciones" -f $caso.N) '' $script:nxErr
+            if ($caso.N -eq 'con siguiente') {
+                Assert-True 'Guardar y siguiente: el boton esta'          $script:nxHay
+                Assert-True 'Guardar y siguiente: encendido'              $script:nxOn
+                Assert-True 'Guardar y siguiente: guarda'                 ([bool]$nxSaved)
+                Assert-True 'Guardar y siguiente: pide abrir el siguiente' ([bool]$nxRes.Next)
+            } elseif ($caso.N -eq 'el ultimo') {
+                Assert-True 'Guardar y siguiente: en el ultimo, esta'      $script:nxHay
+                Assert-Eq   'Guardar y siguiente: en el ultimo, apagado'   $false $script:nxOn
+                Assert-Eq   'Guardar y siguiente: cerrar no pide seguir'   $false ([bool]$nxRes.Next)
+            } else {
+                Assert-Eq   'Guardar y siguiente: sin -ShowNext no esta'   $false $script:nxHay
+            }
+        }
+
+        # ATAJOS del editor: Ctrl+S guarda, Esc cancela... salvo que el Esc sea de OTRO: editando una
+        # celda deshace esa celda, y con un desplegable abierto lo cierra; en esos casos el editor SIGUE
+        # abierto (con la CancelButton de WinForms se cerraba y se perdia lo hecho). La tecla se le da a
+        # la VENTANA por su OnKeyDown (KeyPreview: la ve antes que el control), como al pulsarla.
+        Write-Host "`nGuiJob - atajos de teclado" -ForegroundColor Cyan
+        $kyKey = {
+            param($Form, [System.Windows.Forms.Keys]$Keys)
+            $a = New-Object object[] 1
+            $a[0] = (New-Object System.Windows.Forms.KeyEventArgs($Keys)).psobject.BaseObject
+            [void]$Form.GetType().GetMethod('OnKeyDown', [System.Reflection.BindingFlags]'Instance, NonPublic').Invoke($Form, $a)
+        }
+        foreach ($caso in @('ctrl+s', 'esc', 'esc en celda')) {
+            $script:kyErr = ''
+            $script:kyPaso = 0
+            $script:kyPasoVisto = 0
+            $script:kyWaits = 0
+            $script:kyCaso = $caso
+            $script:kyAbiertoCelda = $null
+            $script:kyCeldaFuera   = $false
+            $script:kyAbiertoCombo = $null
+            $script:kyComboProbado = $false
+            $tk = New-Object System.Windows.Forms.Timer
+            $tk.Interval = 300
+            # El temporizador NO se para hasta que la ventana se cierra: es tambien el limite de cada
+            # paso (si una tecla no hace lo que debe, se cierra la ventana a la fuerza y se dice donde).
+            $tk.Add_Tick({
+                try {
+                    $f = @([System.Windows.Forms.Application]::OpenForms | Where-Object { @($_.Controls.Find('cvJobSave', $true)).Count -gt 0 })
+                    if ($script:kyPaso -ne $script:kyPasoVisto) { $script:kyPasoVisto = $script:kyPaso; $script:kyWaits = 0 }
+                    $script:kyWaits++
+                    if ($script:kyWaits -gt 100) {
+                        $tk.Stop()
+                        $script:kyErr = ("se quedo en el paso {0}" -f $script:kyPaso)
+                        foreach ($fm in @([System.Windows.Forms.Application]::OpenForms)) { $fm.Close() }
+                        return
+                    }
+                    if ($f.Count -eq 0) { return }
+                    $f = $f[0]
+                    if ($script:kyPaso -eq 0) {
+                        $sv = $f.Controls.Find('cvJobSave', $true)[0]
+                        if (-not $sv.Enabled) { return }
+                        if ($script:kyCaso -eq 'ctrl+s') {
+                            $script:kyPaso = 9
+                            & $kyKey $f ([System.Windows.Forms.Keys]::Control -bor [System.Windows.Forms.Keys]::S)
+                            return
+                        }
+                        if ($script:kyCaso -eq 'esc') {
+                            $script:kyPaso = 9
+                            & $kyKey $f ([System.Windows.Forms.Keys]::Escape)
+                            return
+                        }
+                        # Una celda en edicion (doble clic en el idioma de la 1a pista) y Esc a la VENTANA:
+                        # tiene que cederlo (el editor sigue abierto).
+                        $script:kyPaso = 1
+                        $lvA = $f.Controls.Find('cvJobAudio', $true)[0]
+                        $ixL = [int](Get-CvGuiCatalogIndex -Items (Get-CvJobAudioColumns) -Key 'lang')
+                        $rc  = $lvA.Items[0].SubItems[$ixL].Bounds
+                        $dbl = New-Object object[] 1
+                        $dbl[0] = (New-Object System.Windows.Forms.MouseEventArgs([System.Windows.Forms.MouseButtons]::Left, 2, ($rc.X + 5), ($rc.Y + 5), 0)).psobject.BaseObject
+                        [void]$lvA.GetType().GetMethod('OnMouseDoubleClick', [System.Reflection.BindingFlags]'Instance, NonPublic').Invoke($lvA, $dbl)
+                        & $kyKey $f ([System.Windows.Forms.Keys]::Escape)
+                        $script:kyAbiertoCelda = (-not $f.IsDisposed -and $f.Visible)
+                        return
+                    }
+                    $lvA = $f.Controls.Find('cvJobAudio', $true)[0]
+                    $celdas = @($lvA.Controls.Find('cvCellEditor', $false) | Where-Object { -not $_.IsDisposed })
+                    if ($script:kyPaso -eq 1) {
+                        # El Esc de la PROPIA celda: la deshace (se retira en diferido, ver paso 2).
+                        $script:kyPaso = 2
+                        if ($celdas.Count -gt 0) {
+                            $ea = New-Object object[] 1
+                            $ea[0] = (New-Object System.Windows.Forms.KeyEventArgs([System.Windows.Forms.Keys]::Escape)).psobject.BaseObject
+                            [void]$celdas[0].GetType().GetMethod('OnKeyDown', [System.Reflection.BindingFlags]'Instance, NonPublic').Invoke($celdas[0], $ea)
+                        }
+                        return
+                    }
+                    if ($script:kyPaso -eq 2) {
+                        # Esperar a que la celda se haya ido de verdad (la quita un BeginInvoke).
+                        if ($celdas.Count -gt 0) { return }
+                        $script:kyCeldaFuera = $true
+                        $script:kyPaso = 3
+                        # Un desplegable ABIERTO: su Esc tampoco cierra el editor.
+                        $cb = $f.Controls.Find('cvJobProfile', $true)[0]
+                        try { $cb.DroppedDown = $true } catch { }
+                        if ($cb.DroppedDown) {
+                            $script:kyComboProbado = $true
+                            & $kyKey $f ([System.Windows.Forms.Keys]::Escape)
+                            $script:kyAbiertoCombo = (-not $f.IsDisposed -and $f.Visible)
+                            $cb.DroppedDown = $false
+                        }
+                        return
+                    }
+                    if ($script:kyPaso -eq 3) {
+                        # Ya sin nada abierto, Esc cancela.
+                        $script:kyPaso = 9
+                        & $kyKey $f ([System.Windows.Forms.Keys]::Escape)
+                    }
+                } catch {
+                    $tk.Stop()
+                    $script:kyErr = "$_"
+                    foreach ($fm in @([System.Windows.Forms.Application]::OpenForms)) { $fm.Close() }
+                }
+            })
+            $tk.Start()
+            $kySaved = Show-CvJobWindow -Context $ctxJob -Name 'Serie_2x01' -File $jobFile
+            $tk.Stop()
+            Assert-Eq ("Atajos ({0}): sin excepciones" -f $caso) '' $script:kyErr
+            if ($caso -eq 'ctrl+s') {
+                Assert-True 'Atajos: Ctrl+S guarda (y cierra)'      ([bool]$kySaved)
+            } elseif ($caso -eq 'esc') {
+                Assert-Eq   'Atajos: Esc cierra sin guardar'        $false ([bool]$kySaved)
+            } else {
+                Assert-True 'Atajos: Esc editando una celda NO cierra el editor' ([bool]$script:kyAbiertoCelda)
+                Assert-True 'Atajos: el Esc de la celda la deshace'              ([bool]$script:kyCeldaFuera)
+                if ($script:kyComboProbado) {
+                    Assert-True 'Atajos: Esc con un desplegable abierto NO lo cierra' ([bool]$script:kyAbiertoCombo)
+                } else {
+                    Write-Skip 'Atajos: Esc con un desplegable abierto' 'el desplegable no se pudo abrir sin foco'
+                }
+                Assert-Eq   'Atajos: y despues, Esc cancela'        $false ([bool]$kySaved)
+            }
+        }
+        # El catalogo (Get-CvJobShortcuts) y su resolucion (Find-CvQueueShortcut -Items, la de la cola).
+        $kyCat = Get-CvJobShortcuts
+        Assert-Eq   'Atajos: Ctrl+S es Guardar'             'cvJobSave'     "$((Find-CvQueueShortcut -Key 'S' -Ctrl $true -Items $kyCat).Button)"
+        Assert-True 'Atajos: la S sola no guarda'           ($null -eq (Find-CvQueueShortcut -Key 'S' -Ctrl $false -Items $kyCat))
+        Assert-Eq   'Atajos: Ctrl+Intro es Guardar y siguiente' 'cvJobSaveNext' "$((Find-CvQueueShortcut -Key 'Return' -Ctrl $true -Items $kyCat).Button)"
+        Assert-True 'Atajos: Intro solo no hace nada'       ($null -eq (Find-CvQueueShortcut -Key 'Return' -Ctrl $false -Items $kyCat))
+        $kyEsc = Find-CvQueueShortcut -Key 'Escape' -Ctrl $false -Items $kyCat
+        Assert-Eq   'Atajos: Esc es Cancelar'               'cvJobCancel'   "$($kyEsc.Button)"
+        Assert-True 'Atajos: y Esc se cede si es de otro'   ([bool]$kyEsc.Yield)
+        $kyBotones = @('cvJobSave', 'cvJobSaveNext', 'cvJobCancel')
+        Assert-True 'Atajos: todos apuntan a un boton del editor' (@($kyCat | Where-Object { $kyBotones -notcontains "$($_.Button)" }).Count -eq 0)
+
+        # La CADENA desde la cola: Editar el primero, 'Guardar y siguiente' y tiene que abrirse el
+        # editor del SIGUIENTE editable de la lista (Get-CvQueueNextEditable), con su fila marcada en
+        # la cola. Un video de verdad sin preparar justo detras, para que el siguiente se pueda abrir.
+        Write-Host "`nGuiConvert - guardar y siguiente desde la cola" -ForegroundColor Cyan
+        Copy-Item -LiteralPath $fixture -Destination (Join-Path $ctxJob.Original 'Serie_2x01b.mkv') -Force
+        $chEsperado = Get-CvQueueNextEditable -Rows @(Get-CvQueueStatus -Context $ctxJob) -After 'Serie_2x01'
+        if ($null -eq $chEsperado) {
+            Write-Skip 'Guardar y siguiente desde la cola' 'no hay ninguna fila editable detras de Serie_2x01'
+        } else {
+            $script:chErr   = ''
+            $script:chPaso  = 0
+            $script:chPasoVisto = 0
+            $script:chWaits = 0
+            $script:chTitulo2 = ''
+            $script:chMarcada = ''
+            $tc = New-Object System.Windows.Forms.Timer
+            $tc.Interval = 300
+            $tc.Add_Tick({
+                try {
+                    $fs  = @([System.Windows.Forms.Application]::OpenForms)
+                    $col = @($fs | Where-Object { @($_.Controls.Find('cvQueue', $true)).Count -gt 0 })
+                    $ed  = @($fs | Where-Object { @($_.Controls.Find('cvJobSave', $true)).Count -gt 0 })
+                    # El limite cuenta POR PASO: asi, si algo se queda esperando, dice en cual.
+                    if ($script:chPaso -ne $script:chPasoVisto) { $script:chPasoVisto = $script:chPaso; $script:chWaits = 0 }
+                    $script:chWaits++
+                    if ($script:chWaits -gt 100) { $tc.Stop(); $script:chErr = ("se quedo en el paso {0}" -f $script:chPaso); $fs | ForEach-Object { $_.Close() }; return }
+                    if ($script:chPaso -eq 0) {
+                        # La cola montada: marcar Serie_2x01 y pulsar Editar (abre el editor, MODAL: este
+                        # temporizador sigue sonando dentro y atiende los pasos siguientes).
+                        if ($col.Count -eq 0) { return }
+                        $lvq = $col[0].Controls.Find('cvQueue', $true)[0]
+                        $ix = -1
+                        for ($k = 0; $k -lt $lvq.Items.Count; $k++) { if ($lvq.Items[$k].Text -eq 'Serie_2x01') { $ix = $k } }
+                        if ($ix -lt 0) { return }
+                        # El paso avanza ANTES de tocar la lista: marcar la fila dispara el manejador de
+                        # la cola, que deja pasar mensajes, y entre ellos entra OTRO tick; si aun viera el
+                        # paso 0 haria la cadena entera dentro de este, cerraria la cola y al volver aqui
+                        # se marcaba una fila de una lista ya destruida (NullReferenceException).
+                        $script:chPaso = 1
+                        $lvq.SelectedItems.Clear()
+                        $lvq.Items[$ix].Selected = $true
+                        $col[0].Controls.Find('cvPrepareGui', $true)[0].PerformClick()
+                        # Aqui se vuelve cuando se cierra la cadena entera: se cierra la cola.
+                        $script:chPaso = 9
+                        $col[0].Close()
+                        return
+                    }
+                    if ($script:chPaso -eq 1) {
+                        # El primer editor, cargado: 'Guardar y siguiente'.
+                        if ($ed.Count -eq 0) { return }
+                        $bn = @($ed[0].Controls.Find('cvJobSaveNext', $true))
+                        if ($bn.Count -eq 0 -or -not $bn[0].Enabled) { return }
+                        $script:chPaso = 2
+                        $bn[0].PerformClick()
+                        return
+                    }
+                    if ($script:chPaso -eq 2) {
+                        # El SIGUIENTE se abre como se abre siempre: si ya tiene job, su editor; si esta
+                        # SIN PREPARAR, primero el dialogo del perfil (como al editarlo a mano). Las dos
+                        # cosas cuentan: se mira de que archivo es y que fila tiene marcada la cola, y se
+                        # cancela (eso corta la cadena).
+                        $dlg = @($fs | Where-Object { @($_.Controls.Find('cvProfList', $true)).Count -gt 0 })
+                        if ($dlg.Count -gt 0) {
+                            $script:chTitulo2 = ("{0} {1}" -f $dlg[0].Text, ((@($dlg[0].Controls) | ForEach-Object { "$($_.Text)" }) -join ' '))
+                            $lvq = $col[0].Controls.Find('cvQueue', $true)[0]
+                            $script:chMarcada = $(if ($lvq.SelectedItems.Count -gt 0) { "$($lvq.SelectedItems[0].Text)" } else { '' })
+                            $script:chPaso = 3
+                            $dlg[0].Controls.Find('cvProfCancel', $true)[0].PerformClick()
+                            return
+                        }
+                        if ($ed.Count -eq 0) { return }
+                        $script:chTitulo2 = "$($ed[0].Text)"
+                        $lvq = $col[0].Controls.Find('cvQueue', $true)[0]
+                        $script:chMarcada = $(if ($lvq.SelectedItems.Count -gt 0) { "$($lvq.SelectedItems[0].Text)" } else { '' })
+                        $script:chPaso = 3
+                        $ed[0].Controls.Find('cvJobCancel', $true)[0].PerformClick()
+                    }
+                } catch {
+                    $tc.Stop()
+                    $script:chErr = "$_"
+                    foreach ($fm in @([System.Windows.Forms.Application]::OpenForms)) { $fm.Close() }
+                }
+            })
+            $tc.Start()
+            [void](Show-CvConvertWindow -Context $ctxJob -Root $tmpRoot -CfgPath $tmpCfg -CfgName 'config.json')
+            $tc.Stop()
+            Assert-Eq   'Cadena: sin excepciones'                     '' $script:chErr
+            Assert-True ("Cadena: se abre el siguiente ({0})" -f $chEsperado.Name) ($script:chTitulo2 -match [regex]::Escape("$($chEsperado.Name)"))
+            Assert-Eq   'Cadena: y la cola lo marca'                  "$($chEsperado.Name)" $script:chMarcada
+        }
+        Remove-Item -LiteralPath (Join-Path $ctxJob.Original 'Serie_2x01b.mkv') -Force -ErrorAction SilentlyContinue
+        Remove-CvJob -Context $ctxJob -Name 'Serie_2x01b'
 
         # ------------------------------------------------------------------------------------
         # PREPARAR PENDIENTES de punta a punta: elegir perfil UNA vez y recorrer los archivos.

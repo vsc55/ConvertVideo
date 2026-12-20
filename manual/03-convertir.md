@@ -6,7 +6,7 @@
 
 Nada más lanzarlo sale una **pantalla azul de arranque** con lo que está haciendo (cargar, leer la configuración, comprobar herramientas, abrir la cola) mientras se prepara la ventana, que tarda unos segundos; se quita sola en cuanto la cola está lista. Si ya tienes la cola abierta, aunque esté escondida junto al reloj, volver a lanzarlo **la trae al frente** en vez de abrir otra.
 
-![La cola](img/cola.png)
+![La cola](img/cola.png#gh-light-mode-only)![La cola](img/cola-oscuro.png#gh-dark-mode-only)
 
 Al abrir comprueba que están las herramientas necesarias. Si falta FFmpeg te lo dice y se ofrece a abrir setup ahí mismo, en vez de dejarte descubrirlo a mitad de una conversión.
 
@@ -28,6 +28,19 @@ Debajo, una línea con los totales: *6 archivo(s) · 1 codificando · 1 en cola 
 
 ### Los estados
 
+```mermaid
+flowchart LR
+    SP["Sin preparar"] -->|"Preparar pendientes<br/>o Editar"| EC["En cola"]
+    EC -->|"Quitar de la cola"| SP
+    EC -->|"Iniciar"| CO["Codificando"]
+    CO -->|"termina bien"| HE["Hecho"]
+    CO -->|"Parar este"| EC
+    CO -->|"su worker muere"| BH["Bloqueo huérfano"]
+    BH -->|"Liberar el bloqueo huérfano<br/>(o lo coge otro worker)"| EC
+    CO -->|"se corta con la salida escrita<br/>(cancelado, cerrado, sin luz)"| ST["Sin terminar"]
+    ST -->|"Eliminar la salida a medias"| EC
+```
+
 | Estado | Qué significa | Qué hacer |
 |---|---|---|
 | **Sin preparar** | Está el vídeo, pero no tiene job. | `Preparar pendientes` ([página 2](02-preparar.md)). |
@@ -41,7 +54,7 @@ Esa diferencia entre *Hecho* y *Sin terminar* importa más de lo que parece: el 
 
 ## La barra de herramientas
 
-![La barra](img/cola-barra.png)
+![La barra](img/cola-barra.png#gh-light-mode-only)![La barra](img/cola-barra-oscuro.png#gh-dark-mode-only)
 
 Cuatro grupos, separados por una línea:
 
@@ -68,7 +81,7 @@ Está así porque es una trampa fácil: marcas una fila solo para leer su resume
 
 ## El botón derecho
 
-![Menú contextual](img/cola-menu.png)
+![Menú contextual](img/cola-menu.png#gh-light-mode-only)![Menú contextual](img/cola-menu-oscuro.png#gh-dark-mode-only)
 
 | Opción | Sobre qué actúa |
 |---|---|
@@ -97,7 +110,7 @@ La cola **no se queda bloqueada** mientras ves el vídeo: el reproductor se abre
 
 **Doble clic** en una fila que se esté codificando (o *Ver el proceso*) abre su log en vivo, refrescado cada segundo:
 
-![El proceso de un archivo](img/cola-proceso.png)
+![El proceso de un archivo](img/cola-proceso.png#gh-light-mode-only)![El proceso de un archivo](img/cola-proceso-oscuro.png#gh-dark-mode-only)
 
 En un archivo **ya terminado** hace lo equivalente: busca en `logs\` el **tramo de ese archivo** y lo enseña tal cual, que es como se averigua qué pasó con una conversión de hace tres horas.
 
@@ -112,11 +125,11 @@ La línea con los puntitos que separa la lista de las pestañas **se arrastra**:
 - **Resumen del archivo** — lo que se le va a hacer al archivo marcado, sacado de su job, en **tres bloques** (*Vídeo*, *Audio*, *Subtítulos*): el perfil **en palabras** (y debajo, en gris, su etiqueta de siempre), recorte y tamaño que queda, qué pistas de audio se conservan y cómo quedan, qué subtítulos. Lo que se descarta sale en gris y lo que **QUEDA**, en verde. Es la forma rápida de comprobar que lo preparado es lo que querías. Con el **botón derecho** sobre el resumen puedes copiarlo o contar las líneas de los subtítulos (eso último hay que leerse el archivo entero, así que solo se hace si lo pides).
 - **Log** — el transcript completo de cualquier worker, con *Seguir* para quedarse en el final y *Abrir fuera* para verlo en tu editor.
 
-![Pestaña de log](img/cola-log.png)
+![Pestaña de log](img/cola-log.png#gh-light-mode-only)![Pestaña de log](img/cola-log-oscuro.png#gh-dark-mode-only)
 
 - **Sesión** — los ajustes de **esta** sesión:
 
-![Pestaña de opciones](img/cola-opciones.png)
+![Pestaña de opciones](img/cola-opciones.png#gh-light-mode-only)![Pestaña de opciones](img/cola-opciones-oscuro.png#gh-dark-mode-only)
 
 | Ajuste | Qué hace |
 |---|---|

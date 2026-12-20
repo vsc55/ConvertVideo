@@ -191,6 +191,29 @@ function Get-CvJobSubBarItems {
     return ,$items
 }
 
+function Get-CvJobShortcuts {
+    <#
+        Los ATAJOS de teclado del editor del job, como DATOS (mismo esquema que Get-CvQueueShortcuts,
+        y se resuelven con la misma Find-CvQueueShortcut -Items): la ventana solo los engancha y pulsa
+        el BOTON, asi que un atajo no puede hacer lo que el boton no deja (apagado = no pasa nada).
+
+          Ctrl+S      Guardar job
+          Ctrl+Intro  Guardar y siguiente (el boton solo existe abierto desde la cola)
+          Esc         Cancelar
+
+        Intro SOLO no: ya confirma los campos de idioma y Sync y la edicion en la celda.
+        Yield: la tecla se CEDE si es de otro. Esc mientras se edita una celda deshace esa celda, y con
+        un desplegable abierto lo cierra: en esos casos el editor sigue abierto. (Con la CancelButton
+        de WinForms un Esc dentro de una celda cerraba el editor y se perdia lo hecho.)
+    #>
+    $items = @(
+        @{ Key = 'S';      Ctrl = $true; Label = 'Ctrl+S';     Button = 'cvJobSave' }
+        @{ Key = 'Return'; Ctrl = $true; Label = 'Ctrl+Intro'; Button = 'cvJobSaveNext' }
+        @{ Key = 'Escape';               Label = 'Esc';        Button = 'cvJobCancel'; Yield = $true }
+    )
+    return ,$items
+}
+
 function Get-CvJobAudioRows {
     <#
         PURO. Filas de la tabla de audio: cruza las pistas del archivo (Get-CvJobAudioOptions) con lo

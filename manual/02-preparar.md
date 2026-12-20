@@ -79,6 +79,21 @@ La casilla **`Cerrar al terminar`** hace que la ventana se cierre sola al acabar
 
 **Solo se para a preguntar en los mismos casos en que se pararía la consola**: varias pistas de vídeo, vídeo anamórfico, ninguna o varias pistas de audio en tu idioma, subtítulos pero ninguno en tu idioma, o un recorte que no está claro. En esos casos abre el editor **ya relleno** y con el motivo escrito arriba; tú confirmas o cambias. **Mientras respondes no se para**: el análisis sigue con el resto en segundo plano, lo que no necesita nada se va guardando, y los que también necesitan que los mires quedan **en espera** y se abren uno detrás de otro según vas guardando. Si se ha parado a **confirmar un recorte** (perfil con detección de bordes completa, o un archivo que empieza por `_`), antes te enseña el vídeo **original** y luego **con el recorte**, igual que la consola; se desactiva con `gui.previewCropOnAsk`. Si ese recorte lo ven **todos** los puntos del escaneo y no hay nada más que revisar en el archivo, al terminar el foco queda en **`Guardar job`**: con **Intro** está hecho (`gui.focusSaveCropPct`).
 
+```mermaid
+flowchart TD
+    A["Preparar pendientes<br/>eliges el perfil UNA vez"] --> B["Analiza cada archivo<br/>(mientras, puedes seguir)"]
+    B --> Q{"¿Hay algo que la consola<br/>te preguntaría?"}
+    Q -.- M["Varias pistas de vídeo · vídeo anamórfico ·<br/>audio en tu idioma: ninguna o varias ·<br/>subtítulos, pero ninguno en tu idioma ·<br/>un recorte de bordes dudoso"]
+    Q -->|"no"| G["Se guarda solo<br/>Detalle: automático"]
+    Q -->|"sí"| E["Se abre su editor<br/>con el motivo arriba, en naranja"]
+    E -->|"Guardar job"| GR["Guardado<br/>Detalle: revisado a mano"]
+    E -->|"Cancelar"| OM["Omitido<br/>(sigue sin preparar)"]
+```
+
+![Preparar se ha parado a revisar un archivo: dos pistas de audio en tu idioma](img/preparar-revision.png)
+
+*Así se abre el editor cuando el recorrido se para: el **motivo**, en naranja arriba (aquí, dos pistas de audio en castellano: elige cuáles se quedan y cuál es la predeterminada), y lo demás ya relleno. Al guardarlo, en la lista sale como "revisado a mano".*
+
 ## El editor de un archivo
 
 Lo abre el botón `Editar` de la barra, el doble clic en una fila, o el propio recorrido de arriba cuando necesita una decisión.
@@ -97,6 +112,25 @@ Lo abre el botón `Editar` de la barra, el doble clic en una fila, o el propio r
 Abajo del todo, en gris, la ventana va contando lo que ha hecho: en la captura, *"Sin barras (lo detectado es ruido de borde): no se recorta"*. Es el resultado de la detección de bandas negras que ha corrido al abrir, porque el perfil elegido las busca.
 
 **`Guardar job`** escribe el `.job.json` y el archivo pasa a estar *en cola*. **`Cancelar`** no guarda nada.
+
+| Tecla | Hace |
+|---|---|
+| **`Ctrl+S`** | *Guardar job*. |
+| **`Ctrl+Intro`** | *Guardar y siguiente* (solo si lo abriste desde la cola). |
+| **`Esc`** | *Cancelar*. Pero si estás escribiendo en una celda de la lista, `Esc` solo deshace esa celda; y si tienes un desplegable abierto, solo lo cierra. El editor sigue abierto: no se pierde lo que llevas hecho. |
+
+`Intro` solo **no** guarda: confirma el campo de idioma o de Sync, o la celda que estés editando. Cada botón dice su tecla al pasar el ratón por encima. Si el botón está apagado (por ejemplo, *Guardar job* con un error en el pie), su tecla tampoco hace nada.
+
+Si lo abriste desde la **cola**, además está **`Guardar y siguiente ▸`** (o **`Ctrl+Intro`**): guarda igual que *Guardar job* y abre directamente el **siguiente archivo de la lista** que se pueda editar, el que esté justo por debajo y no se esté codificando, ya hecho ni a medias. En la cola se marca, para que sepas por dónde vas; su ayuda emergente dice cuál viene. Así se repasan varios seguidos sin volver a la cola entre uno y otro. Si el siguiente está sin preparar, primero pregunta el perfil, como siempre. En el último sale apagado, y **`Cancelar`** corta la cadena. En *Preparar pendientes* no aparece: ahí el siguiente que necesita revisión ya se abre solo.
+
+```mermaid
+flowchart LR
+    C["Cola: Editar<br/>(o doble clic)"] --> E["Editor del archivo"]
+    E -->|"Guardar job<br/>o Cancelar"| V["Vuelves a la cola"]
+    E -->|"Guardar y siguiente ▸<br/>(Ctrl+Intro)"| S{"¿Hay otro editable<br/>por debajo?"}
+    S -->|"sí: se marca en la cola<br/>y se abre su editor"| E
+    S -->|"no"| V
+```
 
 > Las pistas de subtítulos **vacías** (0 líneas) se enseñan pero no vienen marcadas: mapear una deja la barra de progreso clavada en 0% (es un fallo conocido de ffmpeg con pistas sin cues).
 

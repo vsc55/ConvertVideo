@@ -24,6 +24,11 @@ function Show-CvJobWindow {
         mismo analisis (Get-CvJobAutoPlan.Notes: p. ej. 'el audio empieza 14,9 s tarde'), que se
         cuentan abajo como las que saca el editor cuando analiza el solo.
 
+        -ShowNext (al abrirlo desde la cola): boton 'Guardar y siguiente' (y Ctrl+Intro), que guarda igual
+        que 'Guardar job' y deja $Result.Next = $true para que quien lo abrio abra el SIGUIENTE archivo.
+        -NextName es ese siguiente (lo dice su ayuda emergente); vacio = es el ultimo y el boton sale
+        apagado. En 'Preparar pendientes' no se pasa: alli el siguiente ya se abre solo.
+
         La ventana se abre ANTES de analizar y va diciendo por donde va (ver la cabecera del modulo).
 
         Devuelve $true si se guardo el job.
@@ -41,7 +46,12 @@ function Show-CvJobWindow {
         [int]$CropPct = 0,
         # Notas del analisis de Preparar (Get-CvJobAutoPlan.Notes). Sin pasarlas se perdian: el editor
         # solo contaba las que media el mismo, y con -Draft no mide nada.
-        $Notes = @()
+        $Notes = @(),
+        # 'Guardar y siguiente' (ver arriba): el boton, el nombre del siguiente ('' = no hay) y la tabla
+        # donde se dice si se pidio (Next).
+        [switch]$ShowNext,
+        [string]$NextName = '',
+        $Result = $null
     )
     if (-not (Initialize-CvGui)) { return $false }
 
@@ -376,6 +386,26 @@ function Show-CvJobWindow {
     $btnSave.Enabled = $false
     $btnSave.Name    = 'cvJobSave'
     $btnBar.Controls.Add($btnSave)
+    # Los atajos se dicen en la ayuda emergente (ver 'Atajos de teclado', mas abajo).
+    $tipHead.SetToolTip($btnSave, (Get-CvText -Key 'job.btn.guardar.tip'))
+    $tipHead.SetToolTip($btnCancel, (Get-CvText -Key 'job.btn.cancelar.tip'))
+
+    # 'Guardar y siguiente' (solo desde la cola, -ShowNext): a la IZQUIERDA de Guardar (la barra va de
+    # derecha a izquierda). Apagado mientras no se pueda guardar, y siempre en el ultimo de la lista.
+    $btnNext = $null
+    if ($ShowNext) {
+        $btnNext = New-Object System.Windows.Forms.Button
+        $btnNext.Text         = (Get-CvText -Key 'job.btn.siguiente')
+        $btnNext.Height       = 30
+        $btnNext.AutoSize     = $true
+        $btnNext.AutoSizeMode = 'GrowAndShrink'
+        $btnNext.MinimumSize  = New-Object System.Drawing.Size(150, 30)
+        $btnNext.Margin       = New-Object System.Windows.Forms.Padding(8, 3, 3, 3)
+        $btnNext.Enabled      = $false
+        $btnNext.Name         = 'cvJobSaveNext'
+        $btnBar.Controls.Add($btnNext)
+        $tipHead.SetToolTip($btnNext, $(if ("$NextName" -ne '') { (Get-CvText -Key 'job.btn.siguiente.tip' -Values @($NextName)) } else { (Get-CvText -Key 'job.btn.siguiente.ultimo') }))
+    }
 
     # ---------- Render y edicion ----------
     # El MODELO son $st.Audio / $st.Subs; las listas son solo su pintura.
@@ -615,6 +645,7 @@ function Show-CvJobWindow {
             $lblMsg.Text = (Get-CvText -Key 'job.msg.listo' -Values @(@($d.Audio).Count, @($d.Subtitles).Count))
         }
         $btnSave.Enabled = [bool]$v.Ok
+        if ($null -ne $btnNext) { $btnNext.Enabled = [bool]$v.Ok -and ("$NextName" -ne '') }
     }
 
     $syncVideoControls = {
@@ -1097,14 +1128,16 @@ function Show-CvJobWindow {
         }
     })
 
-    $btnSave.Add_Click({
-        if (-not $st.Ready) { return }   # sin analisis terminado no hay borrador que guardar
+    # Guardar: lo mismo para 'Guardar job' y 'Guardar y siguiente'. $true si quedo guardado (si no,
+    # dice por que abajo y la ventana sigue abierta).
+    $saveJob = {
+        if (-not $st.Ready) { return $false }   # sin analisis terminado no hay borrador que guardar
         $d = ConvertTo-CvJobDraftFromRows -Draft $st.Draft -AudioRows $st.Audio -SubRows $st.Subs
         $v = Test-CvJobDraft -Draft $d
         if (-not $v.Ok) {
             $lblMsg.ForeColor = (Get-CvGuiCurrentPalette).Error
             $lblMsg.Text = (Get-CvText -Key 'job.msg.error' -Values @((@($v.Errors) -join '; ')))
-            return
+            return $false
         }
         $lblHead.Text = (Get-CvText -Key 'job.guardando')
         [System.Windows.Forms.Application]::DoEvents()
@@ -1116,12 +1149,60 @@ function Show-CvJobWindow {
             & $restoreHead
             $lblMsg.ForeColor = (Get-CvGuiCurrentPalette).Error
             $lblMsg.Text = (Get-CvText -Key 'job.guardar.no' -Values @($_.Exception.Message))
-            return
+            return $false
         }
         $st.Saved = $true
-        $form.Close()
-    })
+        return $true
+    }
+    # Solo vale el ULTIMO valor y que sea $true: un scriptblock devuelve todo lo que emite por el camino.
+    $btnSave.Add_Click({ if ((@(& $saveJob))[-1] -eq $true) { $form.Close() } })
+    if ($null -ne $btnNext) {
+        $btnNext.Add_Click({
+            if (-not $btnNext.Enabled) { return }
+            if ((@(& $saveJob))[-1] -eq $true) {
+                if ($null -ne $Result) { $Result['Next'] = $true }
+                $form.Close()
+            }
+        })
+    }
     $btnCancel.Add_Click({ $form.Close() })
+
+    # ---------- Atajos de teclado (el catalogo manda: Get-CvJobShortcuts) ----------
+    # KeyPreview: la ventana ve la tecla ANTES que el control con el foco. Se pulsa el BOTON del
+    # catalogo (si esta apagado, nada). Las entradas 'Yield' (Esc) se ceden cuando la tecla es de otro:
+    # una celda en edicion (cvCellEditor) o un desplegable abierto.
+    $escEsDeOtro = {
+        if (@($form.Controls.Find('cvCellEditor', $true) | Where-Object { -not $_.IsDisposed }).Count -gt 0) { return $true }
+        $pend = New-Object System.Collections.Stack
+        $pend.Push($form)
+        while ($pend.Count -gt 0) {
+            $c = $pend.Pop()
+            if ($c -is [System.Windows.Forms.ComboBox] -and $c.DroppedDown) { return $true }
+            foreach ($h in $c.Controls) { $pend.Push($h) }
+        }
+        return $false
+    }
+    $form.KeyPreview = $true
+    $form.Add_KeyDown({
+        param($s, $e)
+        if ($e.Alt) { return }
+        $at = Find-CvQueueShortcut -Key "$($e.KeyCode)" -Ctrl $e.Control -InList $false -Items (Get-CvJobShortcuts)
+        if ($null -eq $at) { return }
+        if ([bool]$at.Yield -and (@(& $escEsDeOtro))[-1] -eq $true) { return }
+        $ctl = @($form.Controls.Find("$($at.Button)", $true))
+        $e.SuppressKeyPress = $true
+        if ($ctl.Count -ne 1 -or -not $ctl[0].Enabled) { return }
+        $ctl[0].PerformClick()
+    })
+    # Y que se sepan: cada boton con atajo lo dice en su ayuda emergente (como en la cola).
+    foreach ($at in (Get-CvJobShortcuts)) {
+        $ctl = @($form.Controls.Find("$($at.Button)", $true))
+        if ($ctl.Count -ne 1) { continue }
+        $tipAhora = "$($tipHead.GetToolTip($ctl[0]))"
+        if ($tipAhora -notmatch [regex]::Escape("$($at.Label)")) {
+            $tipHead.SetToolTip($ctl[0], (Get-CvText -Key 'cola.atajo.tip' -Values @($tipAhora, "$($at.Label)")))
+        }
+    }
 
     # La cabecera de cuando se termino de analizar (con los MOTIVOS de revision, si los hay): ver un
     # subtitulo o escanear bordes la cambian mientras trabajan, y al acabar ponian el texto de serie,

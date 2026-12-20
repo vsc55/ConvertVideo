@@ -600,7 +600,7 @@ function Show-CvConvertWindow {
     # el worker ya trabaja con la copia que leyo.
     $editable = {
         $r = & $current
-        if ($null -ne $r -and $r.State -in @('pending', 'queued', 'stale')) { return $r }
+        if (Test-CvQueueRowEditable -Row $r) { return $r }
         $pend = @(@($st.Rows) | Where-Object { $_.State -eq 'pending' })
         if ($pend.Count -gt 0) { return $pend[0] }
         return $null
@@ -1303,7 +1303,7 @@ function Show-CvConvertWindow {
         # El job se puede editar mientras NADIE lo este codificando: a mitad de conversion el worker
         # ya trabaja con la copia que leyo, y cambiarlo solo confundiria. Editar/ver/abrir son de UNO
         # (van sobre el primero marcado); liberar y quitar van sobre TODOS los marcados que apliquen.
-        $miEdit.Enabled = ($null -ne $r -and $r.State -in @('pending', 'queued', 'stale'))
+        $miEdit.Enabled = (Test-CvQueueRowEditable -Row $r)
         $miJob.Enabled  = ($null -ne $r -and $r.HasJob)
         $miOut.Enabled  = ($null -ne $r)
         # Reproducir: el original siempre esta; el convertido, solo cuando ya hay algo escrito
@@ -1352,8 +1352,39 @@ function Show-CvConvertWindow {
         }
         $r = & $editable
         if ($null -eq $r) { return }
-        [void](Show-CvJobWindow -Context $Context -Name $r.Name -File $r.Path)
-        & $refresh
+        # 'Guardar y siguiente': el editor guarda y pide el SIGUIENTE editable por debajo en la lista
+        # (Get-CvQueueNextEditable). Entre uno y otro se refresca la cola (el que se acaba de guardar
+        # cambia de estado) y se marca el que se abre, para saber por donde se va. Cancelar o cerrar
+        # corta la cadena.
+        $nombre = "$($r.Name)"
+        $ruta   = "$($r.Path)"
+        while ($true) {
+            $sig = Get-CvQueueNextEditable -Rows @($st.Rows) -After $nombre
+            $res = @{ Next = $false }
+            [void](Show-CvJobWindow -Context $Context -Name $nombre -File $ruta -ShowNext -NextName $(if ($null -ne $sig) { "$($sig.Name)" } else { '' }) -Result $res)
+            & $refresh
+            if (-not [bool]$res.Next) { break }
+            $sig = Get-CvQueueNextEditable -Rows @($st.Rows) -After $nombre
+            if ($null -eq $sig) { break }
+            & $selectByName "$($sig.Name)"
+            $nombre = "$($sig.Name)"
+            $ruta   = "$($sig.Path)"
+        }
+    }
+    # Marca (y deja a la vista) la fila de ese archivo, por nombre: la lista va en el mismo orden que
+    # $st.Rows.
+    $selectByName = {
+        param([string]$Nombre)
+        $filas = @($st.Rows)
+        for ($i = 0; $i -lt $filas.Count -and $i -lt $lv.Items.Count; $i++) {
+            if ("$($filas[$i].Name)" -eq $Nombre) {
+                $lv.SelectedItems.Clear()
+                $lv.Items[$i].Selected = $true
+                $lv.Items[$i].Focused  = $true
+                $lv.Items[$i].EnsureVisible()
+                break
+            }
+        }
     }
     $miBulk.Add_Click({
         $lote = @((Get-CvQueueBulkActions -Rows (& $selected)).Edit)
