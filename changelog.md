@@ -1,7 +1,11 @@
 # CHANGELOG
 
-## VERSION 4.7.8 - 20/12/2026
+## VERSION 4.7.8 - 29/12/2026
 ### UPDATE
+  - **El % de la codificación se quedaba congelado en algunos archivos (el 8 % durante toda la conversión).** Pasaba con los que llevan un subtítulo con **una sola línea**, típico de unos forzados que son solo un cartel. ffmpeg informa de su avance (`out_time`) según la pista más atrasada: hasta esa línea da `N/A` (el programa estimaba bien con fotogramas), y después se queda clavado en ella, porque esa pista ya no avanza. El programa se fiaba de ese valor en cuanto era un número.
+    - **Medido** con el archivo que fallaba, codificándolo entero con el mismo comando: `out_time` en `N/A` hasta el segundo 104, después **clavado en 109 s (8 %)** hasta el final, mientras el vídeo llegaba al 98 %.
+    - **Arreglo** (`Resolve-CvProgressSeconds`, `Exec.psm1`): con vídeo, el avance es el **mayor** entre lo que dice ffmpeg y fotogramas ÷ fps. Lo de ffmpeg nunca va por delante del vídeo, así que no puede inflar el %. Sin vídeo (audio solo) sigue igual.
+    - **Comprobado** con la misma codificación completa a través del pintado de progreso de verdad (`Invoke-ToolProgress`): sube seguido del 0 al 99 %. Unitarios con el caso real (109 s de `out_time` frente a 30087 fotogramas) y con el de solo audio. Anotado en `ref-gotchas`.
   - **Atajos de teclado en el editor del job: `Ctrl+S` guarda, `Esc` cancela** (y `Ctrl+Intro`, *Guardar y siguiente*, de antes). Hasta ahora no había ninguno: `Intro` solo pulsaba *Guardar job* si el botón tenía el foco, y `Esc` no hacía nada.
     - **`Esc` no te hace perder lo hecho:** mientras editas una celda de la lista, solo deshace esa celda; con un desplegable abierto, solo lo cierra. Por eso no se usa la `CancelButton` de WinForms, que cerraba el editor desde dentro de una celda. `Intro` solo sigue sin ser atajo (confirma campos y celdas).
     - **Como en la cola:** catálogo `Get-CvJobShortcuts` (`GuiJob.psm1`), resuelto con la misma `Find-CvQueueShortcut -Items`. La ventana pulsa el botón (si está apagado, la tecla no hace nada) y cada ayuda emergente añade su tecla desde el catálogo.

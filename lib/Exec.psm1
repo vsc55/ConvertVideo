@@ -335,6 +335,12 @@ function Resolve-CvProgressSeconds {
         todas las pistas de salida, asi que basta con que una este VACIA (p. ej. un subtitulo sin un
         solo cue, ver Test-CvSubtitleEmpty) para que emita 'out_time_us=N/A' durante TODA la ejecucion
         y la barra se quede congelada en 0%. Sin fps conocido (<= 0) no hay estimacion posible -> 0.
+
+        Y con video (fps conocido) manda el MAYOR de los dos. Por ser el MINIMO de las pistas, out_time
+        nunca va por delante del video, pero si se puede quedar CLAVADO por detras: un subtitulo con
+        UNA sola linea (un cartel de forzados) da N/A hasta esa linea y despues se queda en ella hasta
+        el final. Medido: out_time en 109 s (8%) toda la codificacion mientras el video llegaba al 98%.
+        Sin fps (audio solo) no hay estimacion y vale out_time tal cual.
     #>
     param(
         [bool]$HasOutTime,
@@ -342,9 +348,9 @@ function Resolve-CvProgressSeconds {
         [double]$Frames = 0,
         [double]$Fps = 0
     )
-    if ($HasOutTime) { return [double]$OutSeconds }
-    if ($Fps -gt 0 -and $Frames -gt 0) { return [double]($Frames / $Fps) }
-    return 0.0
+    $porFrames = $(if ($Fps -gt 0 -and $Frames -gt 0) { [double]($Frames / $Fps) } else { 0.0 })
+    if ($HasOutTime) { return [double][math]::Max([double]$OutSeconds, $porFrames) }
+    return $porFrames
 }
 
 function Resolve-CvProgressSpeed {

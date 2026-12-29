@@ -110,8 +110,12 @@ Assert-Eq 'progreso devuelve la longitud' 10 (Write-CvProgressLine -Text ' - Pas
 # Avance y velocidad de la linea de progreso: con el out_time de ffmpeg o, si lo da como 'N/A'
 # (basta una pista de salida VACIA para que pase toda la ejecucion), estimados con frames y fps.
 Write-Host "`nProgreso sin out_time (Exec)" -ForegroundColor Cyan
-Assert-Eq 'Prog out_time manda'        120   (Resolve-CvProgressSeconds -HasOutTime $true  -OutSeconds 120 -Frames 9999 -Fps 25)
-Assert-Eq 'Prog out_time 0 vale'         0   (Resolve-CvProgressSeconds -HasOutTime $true  -OutSeconds 0   -Frames 9999 -Fps 25)
+Assert-Eq 'Prog out_time manda si va por delante' 120 (Resolve-CvProgressSeconds -HasOutTime $true -OutSeconds 120 -Frames 2000 -Fps 25)
+Assert-Eq 'Prog out_time 0 vale (sin frames)'      0 (Resolve-CvProgressSeconds -HasOutTime $true -OutSeconds 0   -Frames 0    -Fps 25)
+# out_time CLAVADO por un subtitulo de una sola linea (el minimo de las pistas se queda en ella): con
+# video manda el avance por frames. Caso real: 109 s de out_time con 30087 frames a 23,976 (1254,9 s).
+Assert-Eq 'Prog out_time clavado: mandan los frames' 1254.9 ([math]::Round((Resolve-CvProgressSeconds -HasOutTime $true -OutSeconds 109 -Frames 30087 -Fps 23.976), 1))
+Assert-Eq 'Prog sin fps (audio): out_time tal cual' 109 (Resolve-CvProgressSeconds -HasOutTime $true -OutSeconds 109 -Frames 30087 -Fps 0)
 Assert-Eq 'Prog estima frames/fps'      40   (Resolve-CvProgressSeconds -HasOutTime $false -OutSeconds 0   -Frames 1000 -Fps 25)
 Assert-Eq 'Prog sin fps -> 0'            0   (Resolve-CvProgressSeconds -HasOutTime $false -OutSeconds 0   -Frames 1000 -Fps 0)
 Assert-Eq 'Prog sin frames -> 0'         0   (Resolve-CvProgressSeconds -HasOutTime $false -OutSeconds 0   -Frames 0    -Fps 25)
